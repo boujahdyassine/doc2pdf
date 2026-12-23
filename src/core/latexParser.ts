@@ -182,7 +182,13 @@ function parseTabularColSpec(spec: string): {
 } {
   const alignments: TableColAlign[] = [];
   const verticalBorders: boolean[] = [false];
-  const cleaned = spec.replace(/p\{[^{}]*\}/g, 'l').replace(/m\{[^{}]*\}/g, 'l').replace(/b\{[^{}]*\}/g, 'l');
+  const expanded = spec.replace(/\*\{(\d+)\}\{([^{}]+)\}/g, (_, count, inner) =>
+    String(inner).repeat(Math.min(40, Math.max(0, Number(count) || 0)))
+  );
+  const cleaned = expanded
+    .replace(/p\{[^{}]*\}/g, 'l')
+    .replace(/m\{[^{}]*\}/g, 'l')
+    .replace(/b\{[^{}]*\}/g, 'l');
 
   for (let i = 0; i < cleaned.length; i += 1) {
     const ch = cleaned[i];
@@ -262,10 +268,15 @@ function parseLatexTabular(
       chunks.push(cur);
       cur = '';
       i += 1;
-      // skip optional row spacing like [4pt]
+      // skip optional row spacing like [4pt] (never eat math intervals like [0, 20[)
       if (normalizedBody[i + 1] === '[') {
         const endBr = normalizedBody.indexOf(']', i + 1);
-        if (endBr !== -1) i = endBr;
+        if (endBr !== -1) {
+          const maybeLen = normalizedBody.slice(i + 2, endBr).trim();
+          if (/^-?\d+(?:\.\d+)?(?:pt|em|ex|mm|cm|px)$/.test(maybeLen)) {
+            i = endBr;
+          }
+        }
       }
       continue;
     }

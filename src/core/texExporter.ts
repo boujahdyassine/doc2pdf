@@ -33,16 +33,17 @@ function serializeInlineToTex(text: string): string {
 }
 
 function renderExerciseTex(label: string, title: string | undefined, style: StyleProfile): string {
-  const full = title ? `${serializeInlineToTex(label)} — ${serializeInlineToTex(title)}` : serializeInlineToTex(label);
+  const lbl = serializeInlineToTex(label);
+  const ttl = title ? ` \\emph{\\mdseries ${serializeInlineToTex(title)}}` : '';
   switch (style.exerciseHeadingStyle) {
     case 'underline':
-      return `\\vspace{1.1em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{\\underline{${full}}}}\\\\[0.45em]`;
+      return `\\vspace{0.85em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{\\underline{${lbl}}${ttl}}}\\\\[0.3em]`;
     case 'boxed':
-      return `\\vspace{1.1em}\n\\noindent\\fcolorbox{accent}{white}{\\strut\\hspace{0.4em}{\\large\\bfseries\\textcolor{accent}{${full}}}\\hspace{0.4em}}\\\\[0.45em]`;
+      return `\\vspace{0.85em}\n\\noindent\\fcolorbox{accent}{white}{\\strut\\hspace{0.4em}{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\hspace{0.4em}}\\\\[0.3em]`;
     case 'rule-below':
-      return `\\vspace{1.1em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${full}}}\\\\[-0.2em]\n\\textcolor{accent}{\\rule{\\linewidth}{0.6pt}}\\\\[0.4em]`;
+      return `\\vspace{0.85em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\\\[-0.2em]\n\\textcolor{accent}{\\rule{\\linewidth}{0.6pt}}\\\\[0.3em]`;
     case 'bold':
-      return `\\vspace{1.1em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${full}}}\\\\[0.4em]`;
+      return `\\vspace{0.85em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\\\[0.3em]`;
   }
 }
 

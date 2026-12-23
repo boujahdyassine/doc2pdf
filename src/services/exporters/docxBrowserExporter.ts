@@ -276,7 +276,6 @@ export async function generateDocxBlobBrowser(params: {
         break;
       }
       case 'exercise': {
-        const text = block.title ? `${block.label} — ${block.title}` : block.label;
         const border =
           style.exerciseHeadingStyle === 'boxed'
             ? {
@@ -291,25 +290,38 @@ export async function generateDocxBlobBrowser(params: {
                 }
               : undefined;
 
+        const exRuns: ParagraphChild[] = [
+          new TextRun({
+            text: block.label,
+            font: fontName,
+            size: Math.round(style.fontSizePt * 2.2),
+            bold: true,
+            color: accentHex,
+            underline:
+              style.exerciseHeadingStyle === 'underline'
+                ? { type: UnderlineType.SINGLE }
+                : undefined,
+          }),
+        ];
+        if (block.title) {
+          exRuns.push(
+            new TextRun({
+              text: ` ${block.title}`,
+              font: fontName,
+              size: Math.round(style.fontSizePt * 2.15),
+              italics: true,
+              color: accentHex,
+            })
+          );
+        }
+
         children.push(
           new Paragraph({
             keepNext: true,
             keepLines: true,
-            spacing: { before: 280, after: 120 },
+            spacing: { before: 190, after: 80 },
             border,
-            children: [
-              new TextRun({
-                text,
-                font: fontName,
-                size: Math.round(style.fontSizePt * 2.25),
-                bold: true,
-                color: accentHex,
-                underline:
-                  style.exerciseHeadingStyle === 'underline'
-                    ? { type: UnderlineType.SINGLE }
-                    : undefined,
-              }),
-            ],
+            children: exRuns,
           })
         );
         break;

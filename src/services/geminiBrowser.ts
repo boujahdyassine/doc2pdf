@@ -580,7 +580,7 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor
 - Sub-questions: start line with "(a) ", "(b) ", etc.
 - Inline mathematics: $...$
 - Display / centered equations: wrap on their own lines with $$ ... $$ (use \\begin{cases}...\\end{cases}, \\begin{pmatrix}...\\end{pmatrix}, \\begin{align*}...\\end{align*} inside $$ when appropriate; use \\mathrm{d}t, \\mathbb{R}, \\ge, \\le, \\sum, \\int, \\lim, \\dfrac / \\frac cleanly).
-- Tables (data tables, frequency tables, sign tables, variation tables): ALWAYS put each row on its own line inside \\begin{tabular}{colSpec} ... \\end{tabular}, matching the printed vertical lines (|) and horizontal lines (\\hline) accurately, with $...$ for math inside cells. Example:
+- Tables (data tables, frequency tables, sign tables, variation tables): ALWAYS put each row on its own line inside \\begin{tabular}{colSpec} ... \\end{tabular}, with $...$ for math inside cells. Inspect EVERY visible vertical bar (|) and horizontal line (\\hline) carefully — if a vertical line separates column 1 and column 2, ALWAYS include | in colSpec (e.g. l|ccccc); if a horizontal line separates two rows, ALWAYS include \\hline between those rows. Never drop inner lines. Example:
   \\begin{tabular}{l|ccccc}
   \\hline
   Temps (ms) & [0, 20[ & [20, 40[ & [40, 60[ & [60, 80[ & [80, 100[ \\\\

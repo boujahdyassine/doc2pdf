@@ -399,7 +399,7 @@ export async function generatePdfBlobBrowser(params: {
       case 'headerBlock': {
         const fsHdr = style.fontSizePt * 0.94;
         const rows = Math.max(block.left.length, block.right.length, 1);
-        return rows * fsHdr * 1.32 + 28;
+        return rows * fsHdr * 1.28 + 16;
       }
       case 'title': {
         const fsTitle = style.fontSizePt * 1.52;
@@ -414,10 +414,10 @@ export async function generatePdfBlobBrowser(params: {
       case 'meta': {
         const fsMeta = style.fontSizePt * 0.9;
         const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsMeta, '#555555');
-        return totalHeight(wrapTokens(toks, contentWidth, fsMeta, 1.3)) + 12;
+        return totalHeight(wrapTokens(toks, contentWidth, fsMeta, 1.3)) + 10;
       }
       case 'exercise':
-        return style.fontSizePt * 2.1 + 16;
+        return style.fontSizePt * 1.6 + 8;
       case 'heading':
         return style.fontSizePt * 1.8 + 10;
       case 'paragraph': {
@@ -527,7 +527,7 @@ export async function generatePdfBlobBrowser(params: {
         });
 
         const rows = Math.max(leftClean.length, rightClean.length, 1);
-        y += rows * lineH + 24;
+        y += rows * lineH + 14;
         break;
       }
       case 'title': {
@@ -587,38 +587,57 @@ export async function generatePdfBlobBrowser(params: {
         break;
       }
       case 'exercise': {
-        if (y > marginTop + 4) y += 12;
-        const fsEx = style.fontSizePt * 1.14;
-        const fullText = sanitizePdfText(block.title ? `${block.label} — ${block.title}` : block.label);
-        const textW = Math.min(contentWidth, measureTextWidth(doc, fullText, baseFont, 'bold', fsEx));
+        if (y > marginTop + 4) y += 8;
+        const fsEx = style.fontSizePt * 1.1;
+        const labelText = sanitizePdfText(block.label);
+        const titleText = block.title ? sanitizePdfText(block.title) : '';
+        const labelW = measureTextWidth(doc, labelText, baseFont, 'bold', fsEx);
+        const titleW = titleText ? measureTextWidth(doc, titleText, baseFont, 'italic', fsEx) + 6 : 0;
+        const totalW = Math.min(contentWidth, labelW + titleW);
 
         doc.setFont(baseFont, 'bold');
         doc.setFontSize(fsEx);
         doc.setTextColor(ar, ag, ab);
 
         if (style.exerciseHeadingStyle === 'boxed') {
-          const boxH = fsEx + 10;
+          const boxH = fsEx + 8;
           doc.setDrawColor(ar, ag, ab);
-          doc.setLineWidth(0.9);
-          doc.rect(marginLeft, y, Math.min(contentWidth, textW + 18), boxH);
-          doc.text(fullText, marginLeft + 9, y + fsEx + 1.5);
-          y += boxH + 9;
+          doc.setLineWidth(0.85);
+          doc.rect(marginLeft, y, Math.min(contentWidth, totalW + 14), boxH);
+          doc.text(labelText, marginLeft + 7, y + fsEx + 0.5);
+          if (titleText) {
+            doc.setFont(baseFont, 'italic');
+            doc.text(titleText, marginLeft + 7 + labelW + 6, y + fsEx + 0.5);
+          }
+          y += boxH + 6;
         } else if (style.exerciseHeadingStyle === 'underline') {
-          doc.text(fullText, marginLeft, y + fsEx);
+          doc.text(labelText, marginLeft, y + fsEx);
           doc.setDrawColor(ar, ag, ab);
-          doc.setLineWidth(0.8);
-          doc.line(marginLeft, y + fsEx + 2, marginLeft + textW, y + fsEx + 2);
-          y += fsEx * 1.55 + 6;
+          doc.setLineWidth(0.75);
+          doc.line(marginLeft, y + fsEx + 1.8, marginLeft + labelW, y + fsEx + 1.8);
+          if (titleText) {
+            doc.setFont(baseFont, 'italic');
+            doc.text(titleText, marginLeft + labelW + 6, y + fsEx);
+          }
+          y += fsEx * 1.45 + 3.5;
         } else if (style.exerciseHeadingStyle === 'rule-below') {
-          doc.text(fullText, marginLeft, y + fsEx);
-          y += fsEx + 4;
+          doc.text(labelText, marginLeft, y + fsEx);
+          if (titleText) {
+            doc.setFont(baseFont, 'italic');
+            doc.text(titleText, marginLeft + labelW + 6, y + fsEx);
+          }
+          y += fsEx + 3;
           doc.setDrawColor(ar, ag, ab);
-          doc.setLineWidth(0.7);
+          doc.setLineWidth(0.65);
           doc.line(marginLeft, y, A4_WIDTH_PT - marginRight, y);
-          y += 8;
+          y += 5;
         } else {
-          doc.text(fullText, marginLeft, y + fsEx);
-          y += fsEx * 1.5 + 4;
+          doc.text(labelText, marginLeft, y + fsEx);
+          if (titleText) {
+            doc.setFont(baseFont, 'italic');
+            doc.text(titleText, marginLeft + labelW + 6, y + fsEx);
+          }
+          y += fsEx * 1.42 + 3;
         }
         break;
       }
@@ -636,7 +655,7 @@ export async function generatePdfBlobBrowser(params: {
         const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt);
         const lines = wrapTokens(toks, contentWidth, style.fontSizePt, style.lineHeight);
         y = await drawLines(doc, lines, marginLeft, y, style.fontSizePt);
-        y += 6;
+        y += 3.5;
         break;
       }
       case 'question': {
@@ -647,7 +666,7 @@ export async function generatePdfBlobBrowser(params: {
         ];
         const lines = wrapTokens(toks, contentWidth, style.fontSizePt, style.lineHeight);
         y = await drawLines(doc, lines, marginLeft, y, style.fontSizePt);
-        y += 6;
+        y += 3.5;
         break;
       }
       case 'subquestion': {
@@ -658,7 +677,7 @@ export async function generatePdfBlobBrowser(params: {
         ];
         const lines = wrapTokens(toks, contentWidth - 18, style.fontSizePt, style.lineHeight);
         y = await drawLines(doc, lines, marginLeft + 18, y, style.fontSizePt);
-        y += 5;
+        y += 3;
         break;
       }
       case 'displayMath': {

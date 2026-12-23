@@ -61,7 +61,7 @@ test('paginateBlocks never leaves an exercise heading orphaned and fits all bloc
 
 test('exportToLatex produces valid French LaTeX reflecting style profile', () => {
   const tex = exportToLatex(DEMO_DOCUMENT_SOURCE, DEFAULT_STYLE_PROFILE, 'TD 3');
-  assert.ok(tex.includes('\\documentclass[11pt,a4paper]{article}'));
+  assert.ok(tex.includes('\\documentclass[10pt,a4paper]{article}'));
   assert.ok(tex.includes('\\usepackage[french]{babel}'));
   assert.ok(tex.includes('\\underline{Exercice 1'));
   assert.ok(tex.includes('[illisible]'));

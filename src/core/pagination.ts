@@ -16,7 +16,7 @@ export function estimateBlockHeightMm(
 ): number {
   const fontScale = style.fontSizePt / 11;
   const lineMm = style.fontSizePt * 0.3528 * style.lineHeight;
-  const charsPerLine = Math.max(36, Math.floor((contentWidthMm / (1.88 * fontScale))));
+  const charsPerLine = Math.max(42, Math.floor(contentWidthMm / (1.68 * fontScale)));
 
   const estimateWrappedLines = (text: string): number => {
     if (!text) return 1;
@@ -29,41 +29,41 @@ export function estimateBlockHeightMm(
     case 'pageBreak':
       return 9999;
     case 'divider':
-      return 6;
+      return 4.5;
     case 'headerBlock': {
       const rows = Math.max(block.left.length, block.right.length, 1);
-      return rows * lineMm * 0.96 + 12 * fontScale;
+      return rows * lineMm * 0.92 + 7 * fontScale;
     }
     case 'title':
-      return 14 * fontScale + Math.max(0, estimateWrappedLines(block.content) - 1) * lineMm * 1.4;
+      return 11 * fontScale + Math.max(0, estimateWrappedLines(block.content) - 1) * lineMm * 1.25;
     case 'subtitle':
-      return 8 * fontScale;
+      return 6.5 * fontScale;
     case 'meta':
-      return 7 * fontScale;
+      return 6 * fontScale;
     case 'exercise':
-      return (style.exerciseHeadingStyle === 'boxed' ? 14 : 11.5) * fontScale;
+      return (style.exerciseHeadingStyle === 'boxed' ? 11.5 : 8.5) * fontScale;
     case 'heading':
-      return (block.level === 1 ? 12 : block.level === 2 ? 10 : 8.5) * fontScale;
+      return (block.level === 1 ? 10 : block.level === 2 ? 8.5 : 7) * fontScale;
     case 'question':
-      return estimateWrappedLines(block.content) * lineMm + 3.8;
+      return estimateWrappedLines(block.content) * lineMm + 1.8;
     case 'subquestion':
-      return estimateWrappedLines(block.content) * lineMm + 3;
+      return estimateWrappedLines(block.content) * lineMm + 1.4;
     case 'paragraph':
-      return estimateWrappedLines(block.content) * lineMm + 3.4;
+      return estimateWrappedLines(block.content) * lineMm + 2.0;
     case 'callout':
-      return (estimateWrappedLines(block.content) + 1) * lineMm + 8.5;
+      return (estimateWrappedLines(block.content) + 1) * lineMm + 6.5;
     case 'list':
       return (
-        block.items.reduce((sum, item) => sum + estimateWrappedLines(item) * lineMm + 1.4, 0) +
-        3.5
+        block.items.reduce((sum, item) => sum + estimateWrappedLines(item) * lineMm + 1.0, 0) +
+        2.5
       );
     case 'table': {
-      const rowH = Math.max(7.2, lineMm * 1.15);
-      const captionH = block.caption ? 6.5 : 0;
-      return block.rows.length * rowH + captionH + 8;
+      const rowH = Math.max(6.2, lineMm * 1.05);
+      const captionH = block.caption ? 5.5 : 0;
+      return block.rows.length * rowH + captionH + 5;
     }
     case 'figure':
-      return 34 * fontScale;
+      return 30 * fontScale;
     case 'displayMath': {
       const explicitRows = (block.latex.match(/\\\\/g) || []).length + 1;
       const hasTallOps =

@@ -80,10 +80,10 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
     case 'headerBlock':
       return (
         <div
-          className="a4-block mb-8 flex items-start justify-between gap-6"
+          className="a4-block mb-4 flex items-start justify-between gap-6"
           style={{
             fontSize: `${(style.fontSizePt * 0.94).toFixed(1)}pt`,
-            lineHeight: 1.32,
+            lineHeight: 1.28,
             color: accent,
           }}
         >
@@ -152,25 +152,35 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
       );
 
     case 'exercise': {
-      const headingText = block.title ? `${block.label} — ${block.title}` : block.label;
       return (
         <h2
-          className={`a4-block a4-heading mt-5 mb-2.5 font-bold ${
-            style.exerciseHeadingStyle === 'underline'
-              ? 'underline underline-offset-4 decoration-[1.2px]'
-              : style.exerciseHeadingStyle === 'rule-below'
-                ? 'border-b pb-1'
-                : style.exerciseHeadingStyle === 'boxed'
-                  ? 'inline-block border px-2.5 py-1'
-                  : ''
+          className={`a4-block a4-heading mt-3.5 mb-1.5 font-bold ${
+            style.exerciseHeadingStyle === 'rule-below'
+              ? 'border-b pb-0.5'
+              : style.exerciseHeadingStyle === 'boxed'
+                ? 'inline-block border px-2 py-0.5'
+                : ''
           }`}
           style={{
-            fontSize: `${(style.fontSizePt * 1.14).toFixed(1)}pt`,
+            fontSize: `${(style.fontSizePt * 1.1).toFixed(1)}pt`,
             color: accent,
             borderColor: accent,
           }}
         >
-          {headingText}
+          <span
+            className={
+              style.exerciseHeadingStyle === 'underline'
+                ? 'underline underline-offset-3 decoration-[1.1px]'
+                : ''
+            }
+          >
+            {block.label}
+          </span>
+          {block.title && (
+            <span className="ml-2 font-normal italic">
+              {renderInlineNodes(parseInlineSegments(block.title), `${block.id}_t`)}
+            </span>
+          )}
         </h2>
       );
     }
@@ -189,14 +199,14 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
 
     case 'paragraph':
       return (
-        <p className="a4-block mb-2.5">
+        <p className="a4-block mb-1.5">
           {renderInlineNodes(parseInlineSegments(block.content), block.id)}
         </p>
       );
 
     case 'question':
       return (
-        <p className="a4-block mb-2">
+        <p className="a4-block mb-1.5">
           <strong className="font-bold mr-1.5" style={{ color: accent }}>
             {formatQuestionLabel(block.label, style)}
           </strong>
@@ -206,7 +216,7 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
 
     case 'subquestion':
       return (
-        <p className="a4-block mb-1.5 pl-5">
+        <p className="a4-block mb-1 pl-5">
           <strong className="font-semibold mr-1.5">
             {formatSubquestionLabel(block.label, style)}
           </strong>
@@ -217,7 +227,7 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
     case 'displayMath':
       return (
         <div
-          className={`a4-block my-3 flex items-center gap-3 ${
+          className={`a4-block my-2 flex items-center gap-3 ${
             style.displayMathAlignment === 'left-indent'
               ? 'justify-start pl-6'
               : 'justify-center'
@@ -265,10 +275,10 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
 
     case 'table': {
       return (
-        <div className="a4-block my-4 flex flex-col items-center">
+        <div className="a4-block my-2.5 flex flex-col items-center">
           <div className="max-w-full overflow-x-auto">
             <table
-              className="border-collapse text-[0.96em]"
+              className="border-collapse text-[0.95em]"
               style={{ color: accent }}
             >
               <tbody>
@@ -292,7 +302,7 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
                         return (
                           <td
                             key={`${block.id}_r_${rIdx}_c_${cIdx}`}
-                            className={`px-2.5 py-1.5 whitespace-nowrap ${
+                            className={`px-2 py-1 whitespace-nowrap ${
                               align === 'l'
                                 ? 'text-left'
                                 : align === 'r'
