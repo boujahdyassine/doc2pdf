@@ -30,6 +30,10 @@ export function estimateBlockHeightMm(
       return 9999;
     case 'divider':
       return 4.5;
+    case 'logo':
+      return 21 * fontScale;
+    case 'footerBlock':
+      return 0;
     case 'headerBlock': {
       const rows = Math.max(block.left.length, block.right.length, 1);
       return rows * lineMm * 0.92 + 7 * fontScale;
@@ -63,7 +67,8 @@ export function estimateBlockHeightMm(
       return block.rows.length * rowH + captionH + 5;
     }
     case 'figure':
-      return 30 * fontScale;
+      if (block.align === 'right' && block.assetId) return 10 * fontScale;
+      return (block.assetId ? 42 : 30) * fontScale;
     case 'displayMath': {
       const explicitRows = (block.latex.match(/\\\\/g) || []).length + 1;
       const hasTallOps =
@@ -84,6 +89,7 @@ export function estimateBlockHeightMm(
 
 function isHeadingBlock(block: DocumentBlock): boolean {
   return (
+    block.type === 'logo' ||
     block.type === 'headerBlock' ||
     block.type === 'exercise' ||
     block.type === 'heading' ||

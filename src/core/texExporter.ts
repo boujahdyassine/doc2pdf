@@ -49,6 +49,15 @@ function renderExerciseTex(label: string, title: string | undefined, style: Styl
 
 function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
   switch (block.type) {
+    case 'logo': {
+      const safeId = block.assetId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      return `% En-tête / logo extrait depuis la photo originale\n\\begin{center}\n\\includegraphics[width=0.62\\linewidth]{assets/${safeId}.png}\n\\end{center}\\vspace{0.6em}`;
+    }
+    case 'footerBlock': {
+      const left = serializeInlineToTex(block.left);
+      const right = serializeInlineToTex(block.right);
+      return `\\vfill\n\\noindent ${left} \\hfill ${right}`;
+    }
     case 'headerBlock': {
       const leftLines = block.left.map((l) => serializeInlineToTex(l)).join(' \\\\ ');
       const rightLines = block.right.map((l) => serializeInlineToTex(l)).join(' \\\\ ');
@@ -125,6 +134,12 @@ function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
     case 'figure': {
       const titleLabel = block.caption ? serializeInlineToTex(block.caption) : 'Figure';
       const desc = serializeInlineToTex(block.description);
+      if (block.assetId) {
+        const safeId = block.assetId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const width = block.align === 'right' ? '0.38\\linewidth' : '0.58\\linewidth';
+        const capLine = block.caption ? `\n\\\\[0.35em]{\\small ${titleLabel}}` : '';
+        return `% Figure extraite depuis la photo originale : ${desc}\n\\begin{center}\n\\includegraphics[width=${width}]{assets/${safeId}.png}${capLine}\n\\end{center}`;
+      }
       return `\\begin{center}\n\\fbox{\\parbox{0.86\\linewidth}{\\centering\\vspace{0.8em}\\textbf{${titleLabel}}\\\\[0.35em]{\\small\\emph{${desc}}}\\vspace{0.8em}}}\n\\end{center}`;
     }
     case 'callout':
@@ -152,6 +167,11 @@ export function exportToLatex(source: string, style: StyleProfile, title?: strin
   const columnsOpt = style.columns === 2 ? ',twocolumn' : '';
   const fleqnOpt = style.displayMathAlignment === 'left-indent' ? ',fleqn' : '';
 
+  const needsGraphicx = blocks.some(
+    (b) => b.type === 'logo' || (b.type === 'figure' && Boolean(b.assetId))
+  );
+  const graphicxPkg = needsGraphicx ? '\n\\usepackage{graphicx}' : '';
+
   const preamble = `\\documentclass[${fontSize}pt,a4paper${columnsOpt}${fleqnOpt}]{article}
 \\usepackage[utf8]{inputenc}
 \\usepackage[T1]{fontenc}
@@ -162,7 +182,7 @@ export function exportToLatex(source: string, style: StyleProfile, title?: strin
 \\usepackage{ulem}
 \\normalem
 \\usepackage{setspace}
-\\usepackage{enumitem}
+\\usepackage{enumitem}${graphicxPkg}
 ${fontSetup}
 
 \\geometry{

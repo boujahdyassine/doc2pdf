@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import { Minus, Plus, FileText } from 'lucide-react';
-import type { DocumentBlock, InlineSegment, StyleProfile } from '../core/documentModel';
+import type { DocumentAssets, DocumentBlock, InlineSegment, StyleProfile } from '../core/documentModel';
 import { parseDocumentSource, parseInlineSegments } from '../core/latexParser';
 import { formatQuestionLabel, formatSubquestionLabel, paginateBlocks } from '../core/pagination';
+import { isSafeImageDataUrl } from '../utils/imageCrop';
 
 function MathSpan({ latex, display }: { latex: string; display: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -71,16 +72,47 @@ function renderInlineNodes(segments: InlineSegment[], keyPrefix: string) {
   });
 }
 
-function BlockRenderer({ block, style }: { block: DocumentBlock; style: StyleProfile }) {
+function BlockRenderer({
+  block,
+  style,
+  assets,
+}: {
+  block: DocumentBlock;
+  style: StyleProfile;
+  assets?: DocumentAssets;
+}) {
   const accent = /^#[0-9a-fA-F]{6}$/.test(style.accentColor)
     ? style.accentColor
     : '#141414';
 
   switch (block.type) {
+    case 'logo': {
+      const imgSrc = assets?.[block.assetId];
+      if (!isSafeImageDataUrl(imgSrc)) {
+        return block.alt ? (
+          <div className="a4-block clear-both mb-3 text-center text-[0.9em] text-[#444444]">
+            {block.alt}
+          </div>
+        ) : null;
+      }
+      return (
+        <div className="a4-block clear-both mb-3 flex justify-center">
+          <img
+            src={imgSrc}
+            alt={block.alt || 'University header logo'}
+            className="block max-h-[96px] w-auto max-w-[82%] object-contain mix-blend-multiply"
+          />
+        </div>
+      );
+    }
+
+    case 'footerBlock':
+      return null;
+
     case 'headerBlock':
       return (
         <div
-          className="a4-block mb-4 flex items-start justify-between gap-6"
+          className="a4-block clear-both mb-4 flex items-start justify-between gap-6"
           style={{
             fontSize: `${(style.fontSizePt * 0.94).toFixed(1)}pt`,
             lineHeight: 1.28,
@@ -154,7 +186,7 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
     case 'exercise': {
       return (
         <h2
-          className={`a4-block a4-heading mt-3.5 mb-1.5 font-bold ${
+          className={`a4-block a4-heading clear-both mt-3.5 mb-1.5 font-bold ${
             style.exerciseHeadingStyle === 'rule-below'
               ? 'border-b pb-0.5'
               : style.exerciseHeadingStyle === 'boxed'
@@ -189,7 +221,7 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
       const mult = block.level === 1 ? 1.24 : block.level === 2 ? 1.1 : 1.02;
       return (
         <h3
-          className="a4-block a4-heading mt-4 mb-1.5 font-bold"
+          className="a4-block a4-heading clear-both mt-4 mb-1.5 font-bold"
           style={{ fontSize: `${(style.fontSizePt * mult).toFixed(1)}pt`, color: accent }}
         >
           {renderInlineNodes(parseInlineSegments(block.content), block.id)}
@@ -339,6 +371,36 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
     }
 
     case 'figure': {
+      const imgSrc = block.assetId ? assets?.[block.assetId] : undefined;
+      if (isSafeImageDataUrl(imgSrc)) {
+        const isRight = block.align === 'right';
+        return (
+          <figure
+            className={
+              isRight
+                ? 'a4-block float-right ml-4 mb-2 mt-1 w-[37%] max-w-[250px] text-center'
+                : 'a4-block clear-both my-3 mx-auto max-w-[78%] text-center'
+            }
+          >
+            <img
+              src={imgSrc}
+              alt={block.caption || block.description}
+              className={`mx-auto block w-auto max-w-full object-contain mix-blend-multiply ${
+                isRight ? 'max-h-[190px]' : 'max-h-[250px]'
+              }`}
+            />
+            {block.caption && (
+              <figcaption
+                className="mt-1.5 text-center text-[0.9em]"
+                style={{ color: accent }}
+              >
+                {renderInlineNodes(parseInlineSegments(block.caption), `${block.id}_cap`)}
+              </figcaption>
+            )}
+          </figure>
+        );
+      }
+
       const badgeLabel =
         block.kind === 'graph'
           ? 'Graphique'
@@ -346,7 +408,7 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
             ? 'Schéma'
             : 'Figure';
       return (
-        <figure className="a4-block my-4 mx-auto max-w-[88%] border border-dashed border-[#8a8a86] bg-[#fafaf8] px-5 py-4 text-center">
+        <figure className="a4-block clear-both my-4 mx-auto max-w-[88%] border border-dashed border-[#8a8a86] bg-[#fafaf8] px-5 py-4 text-center">
           <p
             className="text-[0.85em] font-semibold uppercase tracking-wide"
             style={{ color: accent }}
@@ -361,7 +423,7 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
     }
 
     case 'divider':
-      return <hr className="a4-block my-3 border-t border-[#c8c8c4]" />;
+      return <hr className="a4-block clear-both my-3 border-t border-[#c8c8c4]" />;
 
     case 'pageBreak':
       return null;
@@ -371,12 +433,14 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
 interface DocumentPreviewProps {
   source: string;
   styleProfile: StyleProfile;
+  assets?: DocumentAssets;
   onLoadDemo?: () => void;
 }
 
 export function DocumentPreview({
   source,
   styleProfile,
+  assets,
   onLoadDemo,
 }: DocumentPreviewProps) {
   const [zoom, setZoom] = useState(0.85);
@@ -478,65 +542,86 @@ export function DocumentPreview({
           </div>
         ) : (
           <div className="print-only-container flex flex-col items-center gap-6">
-            {pages.map((page) => (
-              <div
-                key={page.pageNumber}
-                style={{
-                  width: `${Math.round(794 * zoom)}px`,
-                  height: `${Math.round(1123 * zoom)}px`,
-                }}
-                className="relative shrink-0 print:w-auto print:h-auto"
-              >
-                <article
-                  aria-label={`Typeset page ${page.pageNumber}`}
-                  className={`a4-paper ${
-                    styleProfile.fontFamily === 'sans' ? 'font-ui' : 'font-doc-serif'
-                  } relative origin-top-left`}
+            {pages.map((page) => {
+              const pageFooter = page.blocks.find((b) => b.type === 'footerBlock');
+              const bodyBlocks = page.blocks.filter((b) => b.type !== 'footerBlock');
+
+              return (
+                <div
+                  key={page.pageNumber}
                   style={{
-                    width: '794px',
-                    minHeight: '1123px',
-                    transform: `scale(${zoom})`,
-                    paddingTop: `${styleProfile.marginsMm.top}mm`,
-                    paddingRight: `${styleProfile.marginsMm.right}mm`,
-                    paddingBottom: `${styleProfile.marginsMm.bottom}mm`,
-                    paddingLeft: `${styleProfile.marginsMm.left}mm`,
-                    fontSize: `${styleProfile.fontSizePt}pt`,
-                    lineHeight: styleProfile.lineHeight,
+                    width: `${Math.round(794 * zoom)}px`,
+                    height: `${Math.round(1123 * zoom)}px`,
                   }}
+                  className="relative shrink-0 print:w-auto print:h-auto"
                 >
-                  {styleProfile.showHeaderRule && (
-                    <div
-                      aria-hidden="true"
-                      className="mb-4 border-b border-[#c8c8c4]"
-                    />
-                  )}
-
-                  <div
-                    className={
-                      styleProfile.columns === 2
-                        ? 'columns-2 gap-6 [column-fill:balance]'
-                        : ''
-                    }
+                  <article
+                    aria-label={`Typeset page ${page.pageNumber}`}
+                    className={`a4-paper ${
+                      styleProfile.fontFamily === 'sans' ? 'font-ui' : 'font-doc-serif'
+                    } relative origin-top-left`}
+                    style={{
+                      width: '794px',
+                      minHeight: '1123px',
+                      transform: `scale(${zoom})`,
+                      paddingTop: `${styleProfile.marginsMm.top}mm`,
+                      paddingRight: `${styleProfile.marginsMm.right}mm`,
+                      paddingBottom: `${styleProfile.marginsMm.bottom}mm`,
+                      paddingLeft: `${styleProfile.marginsMm.left}mm`,
+                      fontSize: `${styleProfile.fontSizePt}pt`,
+                      lineHeight: styleProfile.lineHeight,
+                    }}
                   >
-                    {page.blocks.map((block) => (
-                      <BlockRenderer
-                        key={block.id}
-                        block={block}
-                        style={styleProfile}
+                    {styleProfile.showHeaderRule && (
+                      <div
+                        aria-hidden="true"
+                        className="mb-4 border-b border-[#c8c8c4]"
                       />
-                    ))}
-                  </div>
+                    )}
 
-                  {styleProfile.showPageNumbers && (
-                    <footer
-                      className="absolute inset-x-0 bottom-5 text-center text-[9.5pt] text-[#555555] tabular-nums"
+                    <div
+                      className={`after:content-[''] after:block after:clear-both ${
+                        styleProfile.columns === 2
+                          ? 'columns-2 gap-6 [column-fill:balance]'
+                          : ''
+                      }`}
                     >
-                      {page.pageNumber}
-                    </footer>
-                  )}
-                </article>
-              </div>
-            ))}
+                      {bodyBlocks.map((block) => (
+                        <BlockRenderer
+                          key={block.id}
+                          block={block}
+                          style={styleProfile}
+                          assets={assets}
+                        />
+                      ))}
+                    </div>
+
+                    {pageFooter && pageFooter.type === 'footerBlock' ? (
+                      <footer
+                        className="absolute bottom-5 flex items-center justify-between gap-4 text-[9pt] text-[#222222]"
+                        style={{
+                          left: `${styleProfile.marginsMm.left}mm`,
+                          right: `${styleProfile.marginsMm.right}mm`,
+                        }}
+                      >
+                        <span className="text-left">
+                          {renderInlineNodes(parseInlineSegments(pageFooter.left), `${pageFooter.id}_l`)}
+                        </span>
+                        <span className="text-right shrink-0 tabular-nums">
+                          {renderInlineNodes(parseInlineSegments(pageFooter.right), `${pageFooter.id}_r`)}
+                        </span>
+                      </footer>
+                    ) : styleProfile.showPageNumbers ? (
+                      <footer
+                        className="absolute inset-x-0 bottom-5 text-center text-[9.5pt] text-[#555555] tabular-nums"
+                      >
+                        {page.pageNumber}
+                      </footer>
+                    ) : null}
+                  </article>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

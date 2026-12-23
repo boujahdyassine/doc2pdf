@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, Download, FileCode2, FileText, Loader2, Printer } from 'lucide-react';
-import type { StyleProfile } from '../core/documentModel';
+import type { DocumentAssets, StyleProfile } from '../core/documentModel';
 import { downloadDocumentFile } from '../services/api';
 
 interface DownloadMenuProps {
@@ -8,6 +8,7 @@ interface DownloadMenuProps {
   documentTitle: string;
   source: string;
   styleProfile: StyleProfile;
+  assets?: DocumentAssets;
   onError: (msg: string) => void;
   onPrint: () => void;
 }
@@ -17,6 +18,7 @@ export function DownloadMenu({
   documentTitle,
   source,
   styleProfile,
+  assets,
   onError,
   onPrint,
 }: DownloadMenuProps) {
@@ -53,6 +55,7 @@ export function DownloadMenu({
         source,
         style: styleProfile,
         title: documentTitle || 'FolioMath Document',
+        assets,
       });
     } catch (err) {
       onError(err instanceof Error ? err.message : `Failed to download ${format.toUpperCase()}.`);

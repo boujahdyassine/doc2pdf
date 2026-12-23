@@ -6,9 +6,15 @@ import { SVG } from 'mathjax-full/js/output/svg.js';
 import { liteAdaptor } from 'mathjax-full/js/adaptors/liteAdaptor.js';
 import { RegisterHTMLHandler } from 'mathjax-full/js/handlers/html.js';
 import { AllPackages } from 'mathjax-full/js/input/tex/AllPackages.js';
-import type { DocumentBlock, InlineSegment, StyleProfile } from '../../core/documentModel';
+import type { DocumentAssets, DocumentBlock, InlineSegment, StyleProfile } from '../../core/documentModel';
 import { parseDocumentSource, parseInlineSegments } from '../../core/latexParser';
 import { formatQuestionLabel, formatSubquestionLabel } from '../../core/pagination';
+import {
+  dataUrlToUint8Array,
+  getImageDimensions,
+  isSafeImageDataUrl,
+  readPngDimensionsFromBytes,
+} from '../../utils/imageCrop';
 
 const A4_WIDTH_PT = 595.28;
 const A4_HEIGHT_PT = 841.89;
@@ -331,18 +337,54 @@ async function drawLines(
   return y;
 }
 
+function fitImageBox(
+  naturalW: number,
+  naturalH: number,
+  maxW: number,
+  maxH: number
+): { drawW: number; drawH: number } {
+  const safeW = Math.max(1, naturalW);
+  const safeH = Math.max(1, naturalH);
+  const scale = Math.min(maxW / safeW, maxH / safeH);
+  return {
+    drawW: safeW * scale,
+    drawH: safeH * scale,
+  };
+}
+
 /**
  * Generates a selectable-text A4 PDF with razor-sharp vector SVG math equations
- * completely in the browser (works offline and on GitHub Pages with no backend).
+ * and embedded cropped logos/diagrams completely in the browser.
  */
 export async function generatePdfBlobBrowser(params: {
   source: string;
   style: StyleProfile;
   title?: string;
+  assets?: DocumentAssets;
 }): Promise<Blob> {
-  const { source, style, title } = params;
+  const { source, style, title, assets } = params;
   const blocks = parseDocumentSource(source);
   const baseFont: 'times' | 'helvetica' = style.fontFamily === 'sans' ? 'helvetica' : 'times';
+
+  // Preload image dimensions for all referenced logo/figure assets
+  const imageDims = new Map<string, { width: number; height: number }>();
+  if (assets) {
+    const neededIds = new Set<string>();
+    for (const b of blocks) {
+      if (b.type === 'logo' && b.assetId) neededIds.add(b.assetId);
+      if (b.type === 'figure' && b.assetId) neededIds.add(b.assetId);
+    }
+    for (const assetId of neededIds) {
+      const url = assets[assetId];
+      if (!isSafeImageDataUrl(url)) continue;
+      let dims = await getImageDimensions(url);
+      if (!dims) {
+        const bytes = dataUrlToUint8Array(url);
+        if (bytes) dims = readPngDimensionsFromBytes(bytes);
+      }
+      if (dims) imageDims.set(assetId, dims);
+    }
+  }
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -370,6 +412,25 @@ export async function generatePdfBlobBrowser(params: {
   const [ar, ag, ab] = hexToRgb(accentHex);
 
   let y = marginTop;
+  let rightFloat: { bottomY: number; reserveW: number } | null = null;
+  const pageFooters = new Map<number, { left: string; right: string }>();
+
+  const clearRightFloat = () => {
+    if (rightFloat) {
+      y = Math.max(y, rightFloat.bottomY);
+      rightFloat = null;
+    }
+  };
+
+  const activeTextWidth = () => {
+    if (rightFloat && y < rightFloat.bottomY) {
+      return Math.max(120, contentWidth - rightFloat.reserveW);
+    }
+    if (rightFloat && y >= rightFloat.bottomY) {
+      rightFloat = null;
+    }
+    return contentWidth;
+  };
 
   const drawHeaderRule = () => {
     if (style.showHeaderRule) {
@@ -381,6 +442,7 @@ export async function generatePdfBlobBrowser(params: {
   };
 
   const addNewPage = () => {
+    rightFloat = null;
     doc.addPage('a4', 'portrait');
     y = marginTop;
     drawHeaderRule();
@@ -396,6 +458,14 @@ export async function generatePdfBlobBrowser(params: {
 
   const estimateHeight = (block: DocumentBlock): number => {
     switch (block.type) {
+      case 'logo': {
+        const dims = imageDims.get(block.assetId);
+        if (!dims) return block.alt ? 18 : 0;
+        const { drawH } = fitImageBox(dims.width, dims.height, contentWidth * 0.72, 64);
+        return drawH + 14;
+      }
+      case 'footerBlock':
+        return 0;
       case 'headerBlock': {
         const fsHdr = style.fontSizePt * 0.94;
         const rows = Math.max(block.left.length, block.right.length, 1);
@@ -469,6 +539,13 @@ export async function generatePdfBlobBrowser(params: {
         return block.rows.length * rowH + capH + 18;
       }
       case 'figure': {
+        const dims = block.assetId ? imageDims.get(block.assetId) : undefined;
+        if (dims) {
+          if (block.align === 'right') return 28;
+          const { drawH } = fitImageBox(dims.width, dims.height, contentWidth * 0.68, 175);
+          const capH = block.caption ? style.fontSizePt * 1.6 : 0;
+          return drawH + capH + 18;
+        }
         const fsFig = style.fontSizePt * 0.9;
         const toks = tokenizeInline(doc, parseInlineSegments(block.description), baseFont, fsFig, '#444444');
         const lines = wrapTokens(toks, contentWidth * 0.78, fsFig, 1.35);
@@ -491,7 +568,8 @@ export async function generatePdfBlobBrowser(params: {
 
     const selfH = estimateHeight(block);
     const nextAttach =
-      (block.type === 'headerBlock' ||
+      (block.type === 'logo' ||
+        block.type === 'headerBlock' ||
         block.type === 'exercise' ||
         block.type === 'heading' ||
         block.type === 'title') &&
@@ -500,10 +578,36 @@ export async function generatePdfBlobBrowser(params: {
         ? Math.min(180, estimateHeight(blocks[i + 1]))
         : 0;
 
-    ensureSpace(selfH + nextAttach);
+    if (block.type !== 'footerBlock') {
+      ensureSpace(selfH + nextAttach);
+    }
 
     switch (block.type) {
+      case 'logo': {
+        clearRightFloat();
+        const url = assets?.[block.assetId];
+        const dims = imageDims.get(block.assetId);
+        if (isSafeImageDataUrl(url) && dims) {
+          const { drawW, drawH } = fitImageBox(dims.width, dims.height, contentWidth * 0.74, 64);
+          const imgX = marginLeft + (contentWidth - drawW) / 2;
+          const format = url.startsWith('data:image/jpeg') || url.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
+          doc.addImage(url, format, imgX, y, drawW, drawH);
+          y += drawH + 12;
+        } else if (block.alt) {
+          doc.setFont(baseFont, 'normal');
+          doc.setFontSize(style.fontSizePt * 0.9);
+          doc.setTextColor(70, 70, 70);
+          doc.text(sanitizePdfText(block.alt), A4_WIDTH_PT / 2, y + style.fontSizePt, { align: 'center' });
+          y += style.fontSizePt * 1.6;
+        }
+        break;
+      }
+      case 'footerBlock': {
+        pageFooters.set(doc.getNumberOfPages(), { left: block.left, right: block.right });
+        break;
+      }
       case 'headerBlock': {
+        clearRightFloat();
         const fsHdr = style.fontSizePt * 0.94;
         const lineH = fsHdr * 1.32;
         const leftClean = block.left.map((l) => sanitizePdfText(l));
@@ -587,6 +691,7 @@ export async function generatePdfBlobBrowser(params: {
         break;
       }
       case 'exercise': {
+        clearRightFloat();
         if (y > marginTop + 4) y += 8;
         const fsEx = style.fontSizePt * 1.1;
         const labelText = sanitizePdfText(block.label);
@@ -642,6 +747,7 @@ export async function generatePdfBlobBrowser(params: {
         break;
       }
       case 'heading': {
+        clearRightFloat();
         if (y > marginTop + 4) y += 8;
         const mult = block.level === 1 ? 1.25 : block.level === 2 ? 1.1 : 1.02;
         const fsH = style.fontSizePt * mult;
@@ -653,7 +759,7 @@ export async function generatePdfBlobBrowser(params: {
       }
       case 'paragraph': {
         const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt);
-        const lines = wrapTokens(toks, contentWidth, style.fontSizePt, style.lineHeight);
+        const lines = wrapTokens(toks, activeTextWidth(), style.fontSizePt, style.lineHeight);
         y = await drawLines(doc, lines, marginLeft, y, style.fontSizePt);
         y += 3.5;
         break;
@@ -664,7 +770,7 @@ export async function generatePdfBlobBrowser(params: {
           ...tokenizeInline(doc, [{ type: 'bold', value: `${label} ` }], baseFont, style.fontSizePt, accentHex),
           ...tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt),
         ];
-        const lines = wrapTokens(toks, contentWidth, style.fontSizePt, style.lineHeight);
+        const lines = wrapTokens(toks, activeTextWidth(), style.fontSizePt, style.lineHeight);
         y = await drawLines(doc, lines, marginLeft, y, style.fontSizePt);
         y += 3.5;
         break;
@@ -675,7 +781,7 @@ export async function generatePdfBlobBrowser(params: {
           ...tokenizeInline(doc, [{ type: 'bold', value: `${label} ` }], baseFont, style.fontSizePt, '#141414'),
           ...tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt),
         ];
-        const lines = wrapTokens(toks, contentWidth - 18, style.fontSizePt, style.lineHeight);
+        const lines = wrapTokens(toks, Math.max(100, activeTextWidth() - 18), style.fontSizePt, style.lineHeight);
         y = await drawLines(doc, lines, marginLeft + 18, y, style.fontSizePt);
         y += 3;
         break;
@@ -858,6 +964,45 @@ export async function generatePdfBlobBrowser(params: {
         break;
       }
       case 'figure': {
+        const imgUrl = block.assetId ? assets?.[block.assetId] : undefined;
+        const dims = block.assetId ? imageDims.get(block.assetId) : undefined;
+        if (isSafeImageDataUrl(imgUrl) && dims) {
+          const format = imgUrl.startsWith('data:image/jpeg') || imgUrl.startsWith('data:image/jpg') ? 'JPEG' : 'PNG';
+          const fsCap = style.fontSizePt * 0.88;
+          if (block.align === 'right') {
+            clearRightFloat();
+            const { drawW, drawH } = fitImageBox(dims.width, dims.height, contentWidth * 0.36, 138);
+            const imgX = A4_WIDTH_PT - marginRight - drawW;
+            const imgY = y + 2;
+            doc.addImage(imgUrl, format, imgX, imgY, drawW, drawH);
+            let bottomY = imgY + drawH + 8;
+            if (block.caption) {
+              const capToks = tokenizeInline(doc, parseInlineSegments(block.caption), baseFont, fsCap, accentHex);
+              const capLines = wrapTokens(capToks, drawW + 8, fsCap, 1.25);
+              bottomY = await drawLines(doc, capLines, imgX - 4, imgY + drawH + 4, fsCap, 'center', drawW + 8);
+              bottomY += 6;
+            }
+            rightFloat = { bottomY, reserveW: drawW + 14 };
+            break;
+          }
+
+          clearRightFloat();
+          const { drawW, drawH } = fitImageBox(dims.width, dims.height, contentWidth * 0.68, 175);
+          const imgX = marginLeft + (contentWidth - drawW) / 2;
+          y += 4;
+          doc.addImage(imgUrl, format, imgX, y, drawW, drawH);
+          y += drawH + 6;
+          if (block.caption) {
+            const capToks = tokenizeInline(doc, parseInlineSegments(block.caption), baseFont, fsCap, accentHex);
+            const capLines = wrapTokens(capToks, contentWidth * 0.8, fsCap, 1.25);
+            y = await drawLines(doc, capLines, marginLeft + contentWidth * 0.1, y, fsCap, 'center', contentWidth * 0.8);
+            y += 4;
+          }
+          y += 6;
+          break;
+        }
+
+        clearRightFloat();
         const fsFig = style.fontSizePt * 0.9;
         const boxW = contentWidth * 0.86;
         const boxX = marginLeft + (contentWidth - boxW) / 2;
@@ -871,7 +1016,7 @@ export async function generatePdfBlobBrowser(params: {
           block.caption ? `${kindLabel} — ${block.caption}` : `${kindLabel} (à insérer)`
         );
         const descToks = tokenizeInline(doc, parseInlineSegments(block.description), baseFont, fsFig, '#444444');
-        const descLines = wrapTokens(descToks, boxW - 28, fsFig, 1.35);
+        const descLines = wrapTokens(toksOrEmpty(descToks), boxW - 28, fsFig, 1.35);
         const boxH = totalHeight(descLines) + fsFig * 2.1 + 24;
 
         y += 6;
@@ -890,6 +1035,7 @@ export async function generatePdfBlobBrowser(params: {
         break;
       }
       case 'divider': {
+        clearRightFloat();
         y += 4;
         doc.setDrawColor(204, 204, 202);
         doc.setLineWidth(0.6);
@@ -900,18 +1046,36 @@ export async function generatePdfBlobBrowser(params: {
     }
   }
 
-  if (style.showPageNumbers) {
-    const totalPages = doc.getNumberOfPages();
-    for (let p = 1; p <= totalPages; p += 1) {
-      doc.setPage(p);
+  const totalPages = doc.getNumberOfPages();
+  const footerY = A4_HEIGHT_PT - Math.max(20, marginBottom - 10);
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    const customFooter = pageFooters.get(p);
+    if (customFooter) {
+      doc.setFont(baseFont, 'normal');
+      doc.setFontSize(9);
+      doc.setTextColor(40, 40, 40);
+      if (customFooter.left) {
+        doc.text(sanitizePdfText(customFooter.left), marginLeft, footerY, { align: 'left' });
+      }
+      if (customFooter.right) {
+        doc.text(sanitizePdfText(customFooter.right), A4_WIDTH_PT - marginRight, footerY, {
+          align: 'right',
+        });
+      }
+    } else if (style.showPageNumbers) {
       doc.setFont(baseFont, 'normal');
       doc.setFontSize(9.5);
       doc.setTextColor(85, 85, 85);
-      doc.text(`${p}`, A4_WIDTH_PT / 2, A4_HEIGHT_PT - Math.max(20, marginBottom - 10), {
+      doc.text(`${p}`, A4_WIDTH_PT / 2, footerY, {
         align: 'center',
       });
     }
   }
 
   return doc.output('blob');
+}
+
+function toksOrEmpty(toks: PdfToken[]): PdfToken[] {
+  return toks;
 }

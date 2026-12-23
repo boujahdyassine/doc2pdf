@@ -110,7 +110,12 @@ export interface PageSource {
   warnings: TypoWarning[];
   illegibleCount: number;
   convertedAt?: string;
+  /** Asset IDs cropped from this page (logos, diagrams, physics figures) */
+  assetIds?: string[];
 }
+
+/** Maps cropped asset IDs to PNG data URLs */
+export type DocumentAssets = Record<string, string>;
 
 export interface InlineSegment {
   type: 'text' | 'math' | 'bold' | 'italic' | 'underline' | 'illisible';
@@ -120,6 +125,7 @@ export interface InlineSegment {
 export type TableColAlign = 'l' | 'c' | 'r';
 
 export type DocumentBlock =
+  | { id: string; type: 'logo'; assetId: string; alt?: string }
   | { id: string; type: 'headerBlock'; left: string[]; right: string[] }
   | { id: string; type: 'title'; content: string; subtitle?: string }
   | { id: string; type: 'subtitle'; content: string }
@@ -145,9 +151,12 @@ export type DocumentBlock =
       caption?: string;
       description: string;
       kind?: 'figure' | 'graph' | 'diagram';
+      assetId?: string;
+      align?: 'center' | 'right';
     }
   | { id: string; type: 'list'; ordered: boolean; items: string[] }
   | { id: string; type: 'callout'; label: string; content: string }
+  | { id: string; type: 'footerBlock'; left: string; right: string }
   | { id: string; type: 'pageBreak' }
   | { id: string; type: 'divider' };
 

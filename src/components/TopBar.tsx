@@ -1,5 +1,5 @@
 import { DownloadMenu } from './DownloadMenu';
-import type { StyleProfile } from '../core/documentModel';
+import type { DocumentAssets, StyleProfile } from '../core/documentModel';
 
 export type WorkspaceTab = 'photos' | 'editor' | 'compare' | 'settings';
 
@@ -10,6 +10,7 @@ interface TopBarProps {
   documentTitle: string;
   source: string;
   styleProfile: StyleProfile;
+  assets?: DocumentAssets;
   warningsCount: number;
   photoCount: number;
   onDownloadError: (msg: string) => void;
@@ -23,6 +24,7 @@ export function TopBar({
   documentTitle,
   source,
   styleProfile,
+  assets,
   warningsCount,
   photoCount,
   onDownloadError,
@@ -90,6 +92,7 @@ export function TopBar({
             documentTitle={documentTitle}
             source={source}
             styleProfile={styleProfile}
+            assets={assets}
             onError={onDownloadError}
             onPrint={onPrint}
           />

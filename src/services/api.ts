@@ -1,6 +1,8 @@
-import type { GeminiModelInfo, StyleProfile } from '../core/documentModel';
+import type { DocumentAssets, GeminiModelInfo, StyleProfile } from '../core/documentModel';
 import { exportToLatex } from '../core/texExporter';
 import {
+  type DetectedFigureRegion,
+  type DetectedHeaderBanner,
   extractStyleFromExampleBrowser,
   GeminiClientError,
   listAccessibleImageModelsBrowser,
@@ -72,6 +74,8 @@ export async function convertPhotoPage(params: {
   latex: string;
   warnings: Array<{ excerpt: string; note: string }>;
   detectedTitle?: string;
+  headerBanner?: DetectedHeaderBanner;
+  figures?: DetectedFigureRegion[];
 }> {
   return transcribePageImageBrowser(params);
 }
@@ -81,6 +85,7 @@ export async function downloadDocumentFile(params: {
   source: string;
   style: StyleProfile;
   title?: string;
+  assets?: DocumentAssets;
 }): Promise<void> {
   const filename = safeFileSlug(params.title, params.format);
 
@@ -96,6 +101,7 @@ export async function downloadDocumentFile(params: {
       source: params.source,
       style: params.style,
       title: params.title,
+      assets: params.assets,
     });
     triggerBlobDownload(blob, filename);
     return;
@@ -105,6 +111,7 @@ export async function downloadDocumentFile(params: {
     source: params.source,
     style: params.style,
     title: params.title,
+    assets: params.assets,
   });
   triggerBlobDownload(blob, filename);
 }

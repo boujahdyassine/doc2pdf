@@ -469,6 +469,66 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
+    // University logo / top header banner crop: \logo{assetId} or \logo{assetId}{alt text}
+    if (line.startsWith('\\logo{')) {
+      flushParagraph();
+      const open1 = line.indexOf('{');
+      const close1 = findMatchingBrace(line, open1);
+      const assetId = close1 !== -1 ? line.slice(open1 + 1, close1).trim() : line.slice(open1 + 1).trim();
+      let alt: string | undefined;
+      if (close1 !== -1 && line[close1 + 1] === '{') {
+        const close2 = findMatchingBrace(line, close1 + 1);
+        if (close2 !== -1) {
+          alt = line.slice(close1 + 2, close2).trim() || undefined;
+        }
+      }
+      if (assetId) {
+        blocks.push({ id: nextId('logo'), type: 'logo', assetId, alt });
+      }
+      i += 1;
+      continue;
+    }
+
+    // Bottom footer bar: \footer{Left text}{Right text}
+    if (line.startsWith('\\footer{')) {
+      flushParagraph();
+      const open1 = line.indexOf('{');
+      const close1 = findMatchingBrace(line, open1);
+      const left = close1 !== -1 ? line.slice(open1 + 1, close1).trim() : line.slice(open1 + 1).trim();
+      let right = '';
+      if (close1 !== -1) {
+        const afterFirst = line.slice(close1 + 1).trimStart();
+        if (afterFirst.startsWith('{')) {
+          const open2 = line.indexOf('{', close1 + 1);
+          const close2 = findMatchingBrace(line, open2);
+          right = close2 !== -1 ? line.slice(open2 + 1, close2).trim() : line.slice(open2 + 1).trim();
+        } else if (i + 1 < lines.length && lines[i + 1].trim().startsWith('{')) {
+          i += 1;
+          const nextLine = lines[i].trim();
+          const close2 = findMatchingBrace(nextLine, 0);
+          right = close2 !== -1 ? nextLine.slice(1, close2).trim() : nextLine.slice(1).trim();
+        }
+      }
+      if (left || right) {
+        blocks.push({ id: nextId('ftr'), type: 'footerBlock', left, right });
+      }
+      i += 1;
+      continue;
+    }
+
+    // Standalone "Left text \hfill Right text" -> clean footerBlock (never print literal \hfill!)
+    if (/\\hfill\b/.test(line) && !line.startsWith('\\header')) {
+      flushParagraph();
+      const parts = line.split(/\s*\\hfill\s*/);
+      const left = (parts[0] || '').trim();
+      const right = parts.slice(1).join(' ').trim();
+      if (left || right) {
+        blocks.push({ id: nextId('ftr'), type: 'footerBlock', left, right });
+      }
+      i += 1;
+      continue;
+    }
+
     // Two-column institutional header: \header{Left 1 \\ Left 2}{Right 1 \\ Right 2}
     if (line.startsWith('\\header{')) {
       flushParagraph();
@@ -562,8 +622,15 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       flushParagraph();
       const open = line.indexOf('{');
       const close = findMatchingBrace(line, open);
-      const content = close !== -1 ? line.slice(open + 1, close).trim() : line.slice(open + 1).trim();
-      blocks.push({ id: nextId('meta'), type: 'meta', content });
+      const rawContent = close !== -1 ? line.slice(open + 1, close).trim() : line.slice(open + 1).trim();
+      // Never print literal \\ or \hfill inside \meta
+      const content = rawContent
+        .replace(/\s*\\\\\s*/g, ' — ')
+        .replace(/\s*\\hfill\s*/g, ' — ')
+        .trim();
+      if (content) {
+        blocks.push({ id: nextId('meta'), type: 'meta', content });
+      }
       i += 1;
       continue;
     }
@@ -779,6 +846,31 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       const fullEnv = envLines.join('\n');
       const isTikz = /^tikzpicture$/i.test(envName);
 
+      // Extract optional [options] such as [fig_1,right] or [right] or [fig_1]
+      let assetId: string | undefined;
+      let align: 'center' | 'right' | undefined;
+      const parseFigureOptions = (optRaw: string) => {
+        const tokens = optRaw
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        for (const tok of tokens) {
+          const low = tok.toLowerCase();
+          if (low === 'right' || low === 'r' || low === 'ci-contre') {
+            align = 'right';
+          } else if (low === 'center' || low === 'centered' || low === 'c' || low === 'h' || low === 'ht' || low === 'htbp' || low === 't' || low === 'b' || low === 'p') {
+            if (low === 'center' || low === 'centered' || low === 'c') align = 'center';
+          } else {
+            assetId = tok;
+          }
+        }
+      };
+
+      const startBracket = fullEnv.match(/^\\begin\{(?:figure\*?|graph|diagram)\}\[([^\]]*)\]/i);
+      if (startBracket) {
+        parseFigureOptions(startBracket[1]);
+      }
+
       // Extract optional caption from \begin{figure}{Caption} or \caption{...}
       let caption: string | undefined;
       const headerArgMatch = fullEnv.match(/^\\begin\{(?:figure\*?|graph|diagram)\}(?:\[[^\]]*\])?\s*\{/i);
@@ -793,7 +885,22 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       } else {
         bodyText = fullEnv.replace(/^\\begin\{[^}]+\}(?:\[[^\]]*\])?/, '');
       }
+
+      // Also tolerate trailing [assetId] right after {Caption}
+      const trailingOpt = bodyText.match(/^\s*\[([^\]]+)\]/);
+      if (trailingOpt) {
+        parseFigureOptions(trailingOpt[1]);
+        bodyText = bodyText.slice(trailingOpt[0].length);
+      }
+
       bodyText = bodyText.replace(endToken, '').trim();
+
+      // Extract optional \includegraphics[...]{assetId}
+      const incMatch = bodyText.match(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/);
+      if (incMatch) {
+        assetId = assetId || incMatch[1].trim();
+        bodyText = bodyText.replace(incMatch[0], '').trim();
+      }
 
       const captionCmd = bodyText.match(/\\caption\{/);
       if (captionCmd && captionCmd.index !== undefined) {
@@ -834,6 +941,8 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         caption,
         description,
         kind: isTikz || /graph/i.test(envName) ? 'graph' : /diagram/i.test(envName) ? 'diagram' : 'figure',
+        assetId,
+        align: align || 'center',
       });
       continue;
     }

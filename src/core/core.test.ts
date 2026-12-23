@@ -171,4 +171,90 @@ Barres verticales des effectifs selon les classes.
   assert.ok(tex.includes('Histogramme'));
 });
 
+test('logo, footer, \\hfill auto-conversion, \\meta cleanup, and positioned figure options work cleanly', () => {
+  const src = `\\logo{page1_logo}
+\\meta{Université Ibn Zohr \\\\ Faculté des Sciences}
+\\title{TD: Mécanique du point– Série n° 1}
+\\begin{figure}[fig_1,right]{}
+Repère orthonormé (O, X, Y, k).
+\\end{figure}
+\\begin{figure}[fig_2,center]{FIGURE 1 – Cardioïde}
+Courbe polaire cardioïde.
+\\end{figure}
+\\begin{figure}{Schema}
+\\includegraphics[width=0.5\\linewidth]{fig_3}
+Circuit RL simple.
+\\end{figure}
+TD Mécanique du point matériel – GI & PC S1 – Dr. ETTAHIRI \\hfill 1
+\\footer{TD Mécanique du point matériel}{2}`;
 
+  const blocks = parseDocumentSource(src);
+  assert.equal(blocks[0].type, 'logo');
+  if (blocks[0].type === 'logo') {
+    assert.equal(blocks[0].assetId, 'page1_logo');
+  }
+
+  assert.equal(blocks[1].type, 'meta');
+  if (blocks[1].type === 'meta') {
+    assert.ok(!blocks[1].content.includes('\\\\'), 'Raw \\\\ must not leak inside \\meta');
+  }
+
+  const figs = blocks.filter((b) => b.type === 'figure');
+  assert.equal(figs.length, 3);
+  if (figs[0].type === 'figure') {
+    assert.equal(figs[0].assetId, 'fig_1');
+    assert.equal(figs[0].align, 'right');
+  }
+  if (figs[1].type === 'figure') {
+    assert.equal(figs[1].assetId, 'fig_2');
+    assert.equal(figs[1].align, 'center');
+    assert.equal(figs[1].caption, 'FIGURE 1 – Cardioïde');
+  }
+  if (figs[2].type === 'figure') {
+    assert.equal(figs[2].assetId, 'fig_3');
+    assert.ok(!figs[2].description.includes('\\includegraphics'));
+  }
+
+  const footers = blocks.filter((b) => b.type === 'footerBlock');
+  assert.equal(footers.length, 2);
+  if (footers[0].type === 'footerBlock') {
+    assert.equal(footers[0].left, 'TD Mécanique du point matériel – GI & PC S1 – Dr. ETTAHIRI');
+    assert.equal(footers[0].right, '1');
+  }
+  if (footers[1].type === 'footerBlock') {
+    assert.equal(footers[1].left, 'TD Mécanique du point matériel');
+    assert.equal(footers[1].right, '2');
+  }
+
+  const tex = exportToLatex(src, DEFAULT_STYLE_PROFILE, 'Mécanique');
+  assert.ok(tex.includes('\\usepackage{graphicx}'));
+  assert.ok(tex.includes('\\includegraphics[width=0.62\\linewidth]{assets/page1_logo.png}'));
+  assert.ok(tex.includes('\\includegraphics[width=0.38\\linewidth]{assets/fig_1.png}'));
+  assert.ok(tex.includes('FIGURE 1 – Cardioïde'));
+  assert.ok(tex.includes('\\noindent TD Mécanique du point matériel \\hfill 2'));
+});
+
+test('imageCrop helpers safely validate URLs, boxes, and PNG headers', async () => {
+  const {
+    dataUrlToUint8Array,
+    isSafeImageDataUrl,
+    normalizeBox,
+    readPngDimensionsFromBytes,
+  } = await import('../utils/imageCrop');
+
+  const tinyPng =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  assert.equal(isSafeImageDataUrl(tinyPng), true);
+  assert.equal(isSafeImageDataUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeImageDataUrl('https://evil.example/x.png'), false);
+
+  const bytes = dataUrlToUint8Array(tinyPng);
+  assert.ok(bytes && bytes.length > 24);
+  const dims = readPngDimensionsFromBytes(bytes!);
+  assert.deepEqual(dims, { width: 1, height: 1 });
+
+  assert.deepEqual(normalizeBox([50, 100, 300, 900]), [50, 100, 300, 900]);
+  assert.deepEqual(normalizeBox([300, 900, 50, 100]), [50, 100, 300, 900]);
+  assert.equal(normalizeBox([10, 10, 15, 15]), null); // too small
+  assert.equal(normalizeBox([0, 0, 100]), null); // wrong length
+});

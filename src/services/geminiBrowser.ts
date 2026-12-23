@@ -548,6 +548,30 @@ CRITICAL: NEVER copy, quote, summarize, or include ANY words, titles, course nam
   };
 }
 
+export interface DetectedHeaderBanner {
+  box_2d: [number, number, number, number];
+}
+
+export interface DetectedFigureRegion {
+  id: string;
+  box_2d: [number, number, number, number];
+  caption?: string;
+  align?: 'center' | 'right';
+}
+
+function parseBox2d(raw: unknown): [number, number, number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
+  const nums = raw.map((v) => (typeof v === 'number' ? v : Number(v)));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  const clamp = (n: number) => Math.max(0, Math.min(1000, Math.round(n)));
+  const ymin = clamp(Math.min(nums[0], nums[2]));
+  const ymax = clamp(Math.max(nums[0], nums[2]));
+  const xmin = clamp(Math.min(nums[1], nums[3]));
+  const xmax = clamp(Math.max(nums[1], nums[3]));
+  if (ymax - ymin < 15 || xmax - xmin < 15) return null;
+  return [ymin, xmin, ymax, xmax];
+}
+
 export async function transcribePageImageBrowser(params: {
   apiKey: string;
   model: string;
@@ -560,8 +584,10 @@ export async function transcribePageImageBrowser(params: {
   latex: string;
   warnings: Array<{ excerpt: string; note: string }>;
   detectedTitle?: string;
+  headerBanner?: DetectedHeaderBanner;
+  figures?: DetectedFigureRegion[];
 }> {
-  const systemInstruction = `You are a meticulous mathematical transcriptionist converting a smartphone photo of a printed page into clean, structured LaTeX-flavored text.
+  const systemInstruction = `You are a meticulous mathematical and physics transcriptionist converting a smartphone photo of a printed page into clean, structured LaTeX-flavored text, while preserving visual fidelity to the original layout.
 
 STRICT CONVERSION RULES (MANDATORY):
 1. Transcribe EXACTLY what is printed on the foreground page, in the ORIGINAL language (typically French).
@@ -570,28 +596,35 @@ STRICT CONVERSION RULES (MANDATORY):
 4. Whenever any word, symbol, index, exponent, or formula is blurry, cut off, hidden by a finger, or genuinely unreadable, write exactly [illisible] in place of that part. NEVER guess or invent missing math.
 5. Keep ALL suspected typos, missing accents, grammatical mistakes, or odd symbols EXACTLY as printed in the transcription. List each suspected typo in the "warnings" array with a SHORT CONTIGUOUS verbatim excerpt copied straight from "latex" (never join distant phrases with "...") and a concise note explaining what looks suspicious.
 
+REAL LOGO, BANNER & FIGURE CROPPING (IMPORTANT):
+- Bounding boxes use normalized coordinates [ymin, xmin, ymax, xmax] from 0 to 1000 relative to the full image (0,0 = top-left; 1000,1000 = bottom-right).
+- "headerBanner": If the top of the page has a printed UNIVERSITY LOGO, circular emblem/seal, crest, or graphical Arabic/Tifinagh/French header banner, return its TIGHT bounding box covering the ENTIRE banner (both the emblem AND the companion university text beside it, with a small breathing margin). In "latex", put \\logo{header} on its own line FIRST, and DO NOT retype the banner text as plain text, \\meta{...}, or \\header{...} with \\\\.
+- "figures": For EVERY printed physics diagram, vector drawing, coordinate system, curve, cardioid, plot, histogram, circuit, or geometric shape on the page, return an entry in "figures" with:
+  - "id": short unique id like "fig_1", "fig_2"
+  - "box_2d": [ymin, xmin, ymax, xmax] tightly framing the ENTIRE drawing including ALL axis labels, arrowheads, vector names, angles, tick labels, and dashed guides (do NOT include the surrounding question paragraphs, and do NOT include the FIGURE caption line below if you put it in "caption")
+  - "caption": exact printed caption below the drawing if any (e.g. "FIGURE 1 – Cardioïde"), otherwise omit
+  - "align": "right" if the diagram sits on the right side beside text/questions (e.g. "Figure Ci-contre"), otherwise "center".
+
 OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor & exporters render sharply):
-- Two-column top institutional header (ONLY if printed in the top-left / top-right corners, e.g. university/faculty on the left and academic year/track/semester/date on the right): \\header{Left line 1 \\\\ Left line 2}{Right line 1 \\\\ Right line 2} — put this FIRST, before \\title{...}. Preserve each corner's exact lines separated by \\\\. Do NOT merge both corners into \\meta{...} or \\title{...}.
-- Document title (centered main sheet heading like "TD2: Algèbre II", only if printed on this page): \\title{...}
-- Single centered metadata line (ONLY if there is a single centered line instead of left/right corner blocks): \\meta{...}
+- Top graphic logo/banner (when "headerBanner" is returned): \\logo{header}
+- Two-column plain-text institutional header (ONLY when there is NO graphical emblem/logo banner — just plain text in top-left and top-right corners): \\header{Left line 1 \\\\ Left line 2}{Right line 1 \\\\ Right line 2} — put this FIRST, before \\title{...}. Do NOT merge both corners into \\meta{...} or \\title{...}, and NEVER leave raw \\\\ inside \\meta{...}.
+- Document title (centered main sheet heading like "TD2: Algèbre II" or "TD: Mécanique du point– Série n° 1", only if printed on this page): \\title{...}
+- Single centered metadata line (ONLY if there is a single centered line with no emblem): \\meta{...}
 - Exercise heading: \\exercice{Exercice 1}{Optional title} (omit second braces if no title)
 - Other section heading: \\section*{...} or \\subsection*{...}
 - Numbered questions: start line with "1. ", "2. ", etc.
 - Sub-questions: start line with "(a) ", "(b) ", etc.
 - Inline mathematics: $...$
 - Display / centered equations: wrap on their own lines with $$ ... $$ (use \\begin{cases}...\\end{cases}, \\begin{pmatrix}...\\end{pmatrix}, \\begin{align*}...\\end{align*} inside $$ when appropriate; use \\mathrm{d}t, \\mathbb{R}, \\ge, \\le, \\sum, \\int, \\lim, \\dfrac / \\frac cleanly).
-- Tables (data tables, frequency tables, sign tables, variation tables): ALWAYS put each row on its own line inside \\begin{tabular}{colSpec} ... \\end{tabular}, with $...$ for math inside cells. Inspect EVERY visible vertical bar (|) and horizontal line (\\hline) carefully — if a vertical line separates column 1 and column 2, ALWAYS include | in colSpec (e.g. l|ccccc); if a horizontal line separates two rows, ALWAYS include \\hline between those rows. Never drop inner lines. Example:
-  \\begin{tabular}{l|ccccc}
-  \\hline
-  Temps (ms) & [0, 20[ & [20, 40[ & [40, 60[ & [60, 80[ & [80, 100[ \\\\
-  \\hline
-  Effectif $n_i$ & 8 & 20 & 28 & 16 & 8 \\\\
-  \\hline
-  \\end{tabular}
-- Graphs, histograms, curves, geometric figures, circuits, or diagrams: do NOT dump raw TikZ code. Write a clean placeholder block with the printed caption (if any) and a brief factual description of what is drawn (never invent missing values):
-  \\begin{figure}{Figure caption or label}
-  Brief factual description of the graph/diagram/axes/labels visible on the photo.
+- Tables (data tables, frequency tables, sign tables, variation tables): ALWAYS put each row on its own line inside \\begin{tabular}{colSpec} ... \\end{tabular}, with $...$ for math inside cells. Inspect EVERY visible vertical bar (|) and horizontal line (\\hline) carefully — if a vertical line separates column 1 and column 2, ALWAYS include | in colSpec (e.g. l|ccccc); if a horizontal line separates two rows, ALWAYS include \\hline between those rows. Never drop inner lines.
+- Figures / physics diagrams / curves / graphs: ALWAYS link them to the matching entry in "figures" using its id and alignment:
+  - For a centered figure: place \\begin{figure}[fig_1,center]{Exact caption if printed} where it appears on the page.
+  - For a right-side figure ("Figure Ci-contre") sitting beside questions: place \\begin{figure}[fig_1,right]{} RIGHT BEFORE the question lines it sits beside so it floats on the right! (Only include a caption if a caption is printed directly under the drawing.)
+  Example:
+  \\begin{figure}[fig_1,center]{FIGURE 1 – Cardioïde}
+  Brief factual description of the diagram visible on the photo.
   \\end{figure}
+- Bottom footer line (if printed at the bottom edge with text on the left and a page number or short label on the right): ALWAYS emit \\footer{Left text}{Right text} at the end of "latex". NEVER emit raw \\hfill anywhere!
 - Remarks / definitions / theorems / hints boxed on the page: \\begin{remarque}{Remarque} ... \\end{remarque} (or definition, theoreme, proposition, indication, exemple).
 - Bullet lists: \\begin{itemize} \\item ... \\end{itemize}
 - Numbered lists: \\begin{enumerate} \\item ... \\end{enumerate}
@@ -599,7 +632,7 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor
 - Do NOT include \\documentclass, \\usepackage, \\begin{document}, or \\end{document}.
 - Do NOT wrap the output in markdown code fences.`;
 
-  const prompt = `Transcribe page ${params.pageNumber} of ${params.totalPages} faithfully into the JSON schema requested. Remember: never guess unreadable parts (use [illisible]), keep suspected typos untouched in "latex" and report them in "warnings", and ignore fingers, shadows, background, and bleed-through.`;
+  const prompt = `Transcribe page ${params.pageNumber} of ${params.totalPages} faithfully into the JSON schema requested. If there is a university logo/banner at the top, return its tight box_2d in "headerBanner" and emit \\logo{header} (do not retype it with \\\\). If there are any physics diagrams, graphs, vectors, or curves, return their tight box_2d entries in "figures" and link them with \\begin{figure}[id,align]{Caption}. If there is a bottom footer line, emit \\footer{Left}{Right} (never raw \\hfill). Never guess unreadable parts (use [illisible]), keep suspected typos untouched in "latex" and report them in "warnings", and ignore fingers, shadows, background, and bleed-through.`;
 
   const rawJson = await callGeminiStructuredJson({
     apiKey: params.apiKey,
@@ -614,6 +647,34 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor
       properties: {
         latex: { type: 'string' },
         detectedTitle: { type: 'string' },
+        headerBanner: {
+          type: 'object',
+          properties: {
+            box_2d: {
+              type: 'array',
+              items: { type: 'integer' },
+              description: 'Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 covering the full logo emblem and companion banner text.',
+            },
+          },
+          required: ['box_2d'],
+        },
+        figures: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              box_2d: {
+                type: 'array',
+                items: { type: 'integer' },
+                description: 'Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 covering the entire diagram including axes, labels, and arrows.',
+              },
+              caption: { type: 'string' },
+              align: { type: 'string', enum: ['center', 'right'] },
+            },
+            required: ['id', 'box_2d'],
+          },
+        },
         warnings: {
           type: 'array',
           items: {
@@ -633,6 +694,8 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor
   let parsed: {
     latex?: string;
     detectedTitle?: string;
+    headerBanner?: { box_2d?: unknown };
+    figures?: Array<{ id?: string; box_2d?: unknown; caption?: string; align?: string }>;
     warnings?: Array<{ excerpt?: string; note?: string }>;
   };
 
@@ -660,9 +723,29 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor
         }))
     : [];
 
+  const headerBox = parseBox2d(parsed.headerBanner?.box_2d);
+  const headerBanner = headerBox ? { box_2d: headerBox } : undefined;
+
+  const figures: DetectedFigureRegion[] = Array.isArray(parsed.figures)
+    ? parsed.figures
+        .map((f, idx) => {
+          const box = parseBox2d(f?.box_2d);
+          if (!box) return null;
+          return {
+            id: (f?.id || `fig_${idx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_'),
+            box_2d: box,
+            caption: typeof f?.caption === 'string' && f.caption.trim() ? f.caption.trim() : undefined,
+            align: f?.align === 'right' ? ('right' as const) : ('center' as const),
+          } as DetectedFigureRegion;
+        })
+        .filter((item): item is DetectedFigureRegion => item !== null)
+    : [];
+
   return {
     latex: cleanLatex,
     warnings,
     detectedTitle: parsed.detectedTitle?.trim() || undefined,
+    headerBanner,
+    figures: figures.length > 0 ? figures : undefined,
   };
 }

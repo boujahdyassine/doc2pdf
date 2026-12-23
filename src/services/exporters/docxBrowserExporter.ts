@@ -3,6 +3,7 @@ import {
   BorderStyle,
   Document,
   Footer,
+  ImageRun,
   ImportedXmlComponent,
   Packer,
   PageNumber,
@@ -17,11 +18,38 @@ import {
 } from 'docx';
 import temml from 'temml';
 import { mml2omml } from 'mathml2omml';
-import type { DocumentBlock, InlineSegment, StyleProfile } from '../../core/documentModel';
+import type { DocumentAssets, DocumentBlock, InlineSegment, StyleProfile } from '../../core/documentModel';
 import { parseDocumentSource, parseInlineSegments } from '../../core/latexParser';
 import { formatQuestionLabel, formatSubquestionLabel } from '../../core/pagination';
+import {
+  dataUrlToUint8Array,
+  getImageDimensions,
+  isSafeImageDataUrl,
+  readPngDimensionsFromBytes,
+} from '../../utils/imageCrop';
 
 const MM_TO_TWIPS = 56.6929;
+
+function fitImagePx(
+  naturalW: number,
+  naturalH: number,
+  maxW: number,
+  maxH: number
+): { width: number; height: number } {
+  const safeW = Math.max(1, naturalW);
+  const safeH = Math.max(1, naturalH);
+  const scale = Math.min(maxW / safeW, maxH / safeH);
+  return {
+    width: Math.max(16, Math.round(safeW * scale)),
+    height: Math.max(16, Math.round(safeH * scale)),
+  };
+}
+
+function imageRunType(dataUrl: string): 'png' | 'jpg' {
+  return dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')
+    ? 'jpg'
+    : 'png';
+}
 
 function normalizeOmmlNamespace(xml: string): string {
   let out = xml.trim();
@@ -133,8 +161,9 @@ export async function generateDocxBlobBrowser(params: {
   source: string;
   style: StyleProfile;
   title?: string;
+  assets?: DocumentAssets;
 }): Promise<Blob> {
-  const { source, style, title } = params;
+  const { source, style, title, assets } = params;
   const blocks: DocumentBlock[] = parseDocumentSource(source);
 
   const fontName = style.fontFamily === 'sans' ? 'Calibri' : 'Cambria';
@@ -143,9 +172,67 @@ export async function generateDocxBlobBrowser(params: {
   const lineTwips = Math.round(style.lineHeight * 190);
 
   const children: Array<Paragraph | Table> = [];
+  let firstFooterBlock: { left: string; right: string } | null = null;
+
+  const resolveImage = async (assetId?: string) => {
+    if (!assetId || !assets) return null;
+    const url = assets[assetId];
+    if (!isSafeImageDataUrl(url)) return null;
+    const bytes = dataUrlToUint8Array(url);
+    if (!bytes) return null;
+    let dims = readPngDimensionsFromBytes(bytes);
+    if (!dims) dims = await getImageDimensions(url);
+    return {
+      bytes,
+      type: imageRunType(url),
+      width: dims?.width || 400,
+      height: dims?.height || 200,
+    };
+  };
 
   for (const block of blocks) {
     switch (block.type) {
+      case 'logo': {
+        const img = await resolveImage(block.assetId);
+        if (img) {
+          const box = fitImagePx(img.width, img.height, 420, 92);
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 0, after: 140 },
+              children: [
+                new ImageRun({
+                  data: img.bytes,
+                  type: img.type,
+                  transformation: box,
+                }),
+              ],
+            })
+          );
+        } else if (block.alt) {
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { after: 120 },
+              children: [
+                new TextRun({
+                  text: block.alt,
+                  font: fontName,
+                  size: Math.max(16, sizeHalfPt - 2),
+                  color: '444444',
+                }),
+              ],
+            })
+          );
+        }
+        break;
+      }
+      case 'footerBlock': {
+        if (!firstFooterBlock) {
+          firstFooterBlock = { left: block.left, right: block.right };
+        }
+        break;
+      }
       case 'headerBlock': {
         const noBorder = {
           style: BorderStyle.NONE,
@@ -551,6 +638,46 @@ export async function generateDocxBlobBrowser(params: {
         break;
       }
       case 'figure': {
+        const img = await resolveImage(block.assetId);
+        if (img) {
+          const isRight = block.align === 'right';
+          const box = fitImagePx(
+            img.width,
+            img.height,
+            isRight ? 240 : 380,
+            isRight ? 185 : 250
+          );
+          children.push(
+            new Paragraph({
+              alignment: isRight ? AlignmentType.RIGHT : AlignmentType.CENTER,
+              keepNext: Boolean(block.caption),
+              spacing: { before: 120, after: block.caption ? 60 : 120 },
+              children: [
+                new ImageRun({
+                  data: img.bytes,
+                  type: img.type,
+                  transformation: box,
+                }),
+              ],
+            })
+          );
+          if (block.caption) {
+            children.push(
+              new Paragraph({
+                alignment: isRight ? AlignmentType.RIGHT : AlignmentType.CENTER,
+                spacing: { before: 0, after: 120 },
+                children: buildInlineRuns(
+                  parseInlineSegments(block.caption),
+                  fontName,
+                  Math.max(16, sizeHalfPt - 2),
+                  accentHex
+                ),
+              })
+            );
+          }
+          break;
+        }
+
         const kindLabel =
           block.kind === 'graph'
             ? 'GRAPHIQUE'
@@ -596,6 +723,89 @@ export async function generateDocxBlobBrowser(params: {
     }
   }
 
+  const buildFooter = (): Footer | undefined => {
+    if (firstFooterBlock) {
+      const noBorder = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+      const rightIsNum = /^\d+$/.test(firstFooterBlock.right.trim());
+      return new Footer({
+        children: [
+          new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            borders: {
+              top: noBorder,
+              bottom: noBorder,
+              left: noBorder,
+              right: noBorder,
+              insideHorizontal: noBorder,
+              insideVertical: noBorder,
+            },
+            rows: [
+              new TableRow({
+                children: [
+                  new TableCell({
+                    width: { size: 85, type: WidthType.PERCENTAGE },
+                    borders: { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder },
+                    children: [
+                      new Paragraph({
+                        alignment: AlignmentType.LEFT,
+                        spacing: { before: 0, after: 0 },
+                        children: [
+                          new TextRun({
+                            text: firstFooterBlock.left,
+                            font: fontName,
+                            size: 18,
+                            color: '222222',
+                          }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  new TableCell({
+                    width: { size: 15, type: WidthType.PERCENTAGE },
+                    borders: { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder },
+                    children: [
+                      new Paragraph({
+                        alignment: AlignmentType.RIGHT,
+                        spacing: { before: 0, after: 0 },
+                        children: [
+                          new TextRun({
+                            children: rightIsNum ? [PageNumber.CURRENT] : [firstFooterBlock.right],
+                            font: fontName,
+                            size: 18,
+                            color: '222222',
+                          }),
+                        ],
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      });
+    }
+
+    if (style.showPageNumbers) {
+      return new Footer({
+        children: [
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [
+              new TextRun({
+                children: [PageNumber.CURRENT],
+                font: fontName,
+                size: 18,
+                color: '666666',
+              }),
+            ],
+          }),
+        ],
+      });
+    }
+    return undefined;
+  };
+
   const doc = new Document({
     title: title || 'FolioMath Document',
     creator: 'FolioMath',
@@ -616,25 +826,7 @@ export async function generateDocxBlobBrowser(params: {
             },
           },
         },
-        footers: style.showPageNumbers
-          ? {
-              default: new Footer({
-                children: [
-                  new Paragraph({
-                    alignment: AlignmentType.CENTER,
-                    children: [
-                      new TextRun({
-                        children: [PageNumber.CURRENT],
-                        font: fontName,
-                        size: 18,
-                        color: '666666',
-                      }),
-                    ],
-                  }),
-                ],
-              }),
-            }
-          : undefined,
+        footers: buildFooter() ? { default: buildFooter()! } : undefined,
         children: children.length > 0 ? children : [new Paragraph('')],
       },
     ],

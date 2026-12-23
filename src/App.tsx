@@ -9,6 +9,7 @@ import { SettingsPanel } from './components/SettingsPanel';
 import {
   DEFAULT_STYLE_PROFILE,
   type AppSettings,
+  type DocumentAssets,
   type GeminiModelInfo,
   type PageSource,
   type TypoWarning,
@@ -22,6 +23,32 @@ import {
   prepareImageForConversion,
   readFileAsDataUrl,
 } from './utils/imagePrep';
+import { cropAndEnhanceRegion } from './utils/imageCrop';
+
+const ASSETS_STORAGE_KEY = 'foliomath:assets:v1';
+
+function loadSavedAssets(): DocumentAssets {
+  try {
+    const raw = window.localStorage.getItem(ASSETS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as DocumentAssets) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAssetsBestEffort(assets: DocumentAssets): void {
+  try {
+    if (Object.keys(assets).length === 0) {
+      window.localStorage.removeItem(ASSETS_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(assets));
+    }
+  } catch {
+    // Gracefully skip if cropped PNGs exceed browser localStorage quota
+  }
+}
 
 type MobileView = 'photos' | 'editor' | 'preview' | 'compare' | 'settings';
 
@@ -44,6 +71,7 @@ export default function App() {
   const [documentTitle, setDocumentTitle] = useState<string>('');
   const [combinedSource, setCombinedSource] = useState<string>('');
   const [warnings, setWarnings] = useState<TypoWarning[]>([]);
+  const [assets, setAssets] = useState<DocumentAssets>(() => loadSavedAssets());
   const [isDemoLoaded, setIsDemoLoaded] = useState(false);
 
   const [uploadNotice, setUploadNotice] = useState('');
@@ -62,6 +90,11 @@ export default function App() {
       setIsDemoLoaded(saved.isDemoLoaded);
     }
   }, []);
+
+  // Best-effort persistence for cropped logo & diagram PNGs
+  useEffect(() => {
+    saveAssetsBestEffort(assets);
+  }, [assets]);
 
   // Sync Tailwind v4 .dark class on <html>
   useEffect(() => {
@@ -223,6 +256,14 @@ export default function App() {
   const handleRemovePage = useCallback(
     (id: string) => {
       setPages((prev) => {
+        const removed = prev.find((p) => p.id === id);
+        if (removed?.assetIds?.length) {
+          setAssets((prevAssets) => {
+            const copy = { ...prevAssets };
+            for (const aid of removed.assetIds!) delete copy[aid];
+            return copy;
+          });
+        }
         const next = prev.filter((p) => p.id !== id);
         if (comparePageId === id) {
           setComparePageId(next[0]?.id || null);
@@ -291,6 +332,121 @@ export default function App() {
           },
         });
 
+        // Crop detected logo banner and physics/math figures from the exact rotated photo
+        let pageLatex = result.latex;
+        const croppedMap: DocumentAssets = {};
+        const newAssetIds: string[] = [];
+
+        if (result.headerBanner?.box_2d || (result.figures && result.figures.length > 0)) {
+          setPages((prev) =>
+            prev.map((p) =>
+              p.id === page.id
+                ? {
+                    ...p,
+                    progress: 82,
+                    progressLabel: 'Extracting logos and diagrams...',
+                  }
+                : p
+            )
+          );
+        }
+
+        if (result.headerBanner?.box_2d) {
+          const logoCrop = await cropAndEnhanceRegion(
+            prepared.dataUrl,
+            result.headerBanner.box_2d,
+            { padPct: 0.02, maxEdge: 1200, enhance: true }
+          );
+          if (logoCrop) {
+            const logoAssetId = `${page.id}_logo`;
+            croppedMap[logoAssetId] = logoCrop.dataUrl;
+            newAssetIds.push(logoAssetId);
+            if (/\\logo\{[^}]*\}/.test(pageLatex)) {
+              pageLatex = pageLatex.replace(/\\logo\{[^}]*\}/, `\\logo{${logoAssetId}}`);
+            } else {
+              pageLatex = `\\logo{${logoAssetId}}\n\n${pageLatex}`;
+            }
+          }
+        }
+
+        if (result.figures && result.figures.length > 0) {
+          const detectedFigures = result.figures;
+          const figureIdMap = new Map<string, { assetId: string; align: 'center' | 'right' }>();
+          const orderedAssets: Array<{ assetId: string; align: 'center' | 'right'; caption?: string }> = [];
+
+          for (let fi = 0; fi < detectedFigures.length; fi += 1) {
+            const fig: (typeof detectedFigures)[number] = detectedFigures[fi];
+            const figCrop = await cropAndEnhanceRegion(prepared.dataUrl, fig.box_2d, {
+              padPct: 0.022,
+              maxEdge: 1000,
+              enhance: true,
+            });
+            if (!figCrop) continue;
+            const rawId: string = fig.id || `fig_${fi + 1}`;
+            const scopedId = `${page.id}_${rawId}`;
+            croppedMap[scopedId] = figCrop.dataUrl;
+            newAssetIds.push(scopedId);
+            const entry: { assetId: string; align: 'center' | 'right'; caption?: string } = {
+              assetId: scopedId,
+              align: fig.align || 'center',
+              caption: fig.caption,
+            };
+            figureIdMap.set(rawId, entry);
+            orderedAssets.push(entry);
+          }
+
+          // Rewrite \begin{figure}[id,align] tags to page-scoped asset IDs so multi-page docs never collide
+          let seqCursor = 0;
+          const usedAssets = new Set<string>();
+          pageLatex = pageLatex.replace(
+            /\\begin\{(figure\*?|graph|diagram)\}(?:\[([^\]]*)\])?/gi,
+            (match, envName: string, optRaw?: string) => {
+              let matched: { assetId: string; align: 'center' | 'right' } | undefined;
+              let explicitAlign: 'center' | 'right' | undefined;
+              if (optRaw) {
+                const toks = optRaw
+                  .split(',')
+                  .map((t) => t.trim())
+                  .filter(Boolean);
+                for (const tok of toks) {
+                  const low = tok.toLowerCase();
+                  if (low === 'right' || low === 'r' || low === 'ci-contre') {
+                    explicitAlign = 'right';
+                  } else if (low === 'center' || low === 'centered' || low === 'c') {
+                    explicitAlign = 'center';
+                  } else if (figureIdMap.has(tok)) {
+                    matched = figureIdMap.get(tok);
+                  }
+                }
+              }
+              if (!matched) {
+                while (seqCursor < orderedAssets.length && usedAssets.has(orderedAssets[seqCursor].assetId)) {
+                  seqCursor += 1;
+                }
+                if (seqCursor < orderedAssets.length) {
+                  matched = orderedAssets[seqCursor];
+                  seqCursor += 1;
+                }
+              }
+              if (!matched) return match;
+              usedAssets.add(matched.assetId);
+              const finalAlign = explicitAlign || matched.align || 'center';
+              return `\\begin{${envName}}[${matched.assetId},${finalAlign}]`;
+            }
+          );
+        }
+
+        // Update asset dictionary (removing stale crops from a previous run of this same page)
+        setAssets((prevAssets) => {
+          const nextAssets = { ...prevAssets };
+          if (page.assetIds?.length) {
+            for (const oldId of page.assetIds) {
+              delete nextAssets[oldId];
+            }
+          }
+          return { ...nextAssets, ...croppedMap };
+        });
+
         const pageWarnings: TypoWarning[] = result.warnings.map((w, idx) => ({
           id: `${page.id}_w${idx}_${Date.now()}`,
           pageId: page.id,
@@ -304,9 +460,10 @@ export default function App() {
           status: 'done',
           progress: 100,
           progressLabel: undefined,
-          latex: result.latex,
+          latex: pageLatex,
           warnings: pageWarnings,
-          illegibleCount: countIllegibleMarkers(result.latex),
+          illegibleCount: countIllegibleMarkers(pageLatex),
+          assetIds: newAssetIds,
           errorMessage: undefined,
           errorCode: undefined,
           convertedAt: new Date().toISOString(),
@@ -462,6 +619,7 @@ export default function App() {
     setDocumentTitle('');
     setCombinedSource('');
     setWarnings([]);
+    setAssets({});
     setIsDemoLoaded(false);
     documentRepo.clearWorkspace();
   }, []);
@@ -501,6 +659,7 @@ export default function App() {
         documentTitle={documentTitle}
         source={combinedSource}
         styleProfile={activeStyle}
+        assets={assets}
         warningsCount={activeWarningsCount}
         photoCount={pages.length}
         onDownloadError={(msg) => setGlobalError(msg)}
@@ -547,6 +706,7 @@ export default function App() {
               onRotatePage={handleRotatePage}
               combinedSource={combinedSource}
               styleProfile={activeStyle}
+              assets={assets}
               onLoadDemo={handleLoadDemo}
             />
           </div>
@@ -603,6 +763,7 @@ export default function App() {
               <DocumentPreview
                 source={combinedSource}
                 styleProfile={activeStyle}
+                assets={assets}
                 onLoadDemo={handleLoadDemo}
               />
             </section>

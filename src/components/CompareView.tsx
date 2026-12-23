@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, ImageOff, RotateCw } from 'lucide-react';
-import type { PageSource, StyleProfile } from '../core/documentModel';
+import type { DocumentAssets, PageSource, StyleProfile } from '../core/documentModel';
 import { DocumentPreview } from './DocumentPreview';
 
 interface CompareViewProps {
@@ -10,6 +10,7 @@ interface CompareViewProps {
   onRotatePage: (id: string, delta: -90 | 90) => void;
   combinedSource: string;
   styleProfile: StyleProfile;
+  assets?: DocumentAssets;
   onLoadDemo: () => void;
 }
 
@@ -20,6 +21,7 @@ export function CompareView({
   onRotatePage,
   combinedSource,
   styleProfile,
+  assets,
   onLoadDemo,
 }: CompareViewProps) {
   const [mobilePane, setMobilePane] = useState<'photo' | 'pdf'>('photo');
@@ -156,6 +158,7 @@ export function CompareView({
           <DocumentPreview
             source={previewSource}
             styleProfile={styleProfile}
+            assets={assets}
             onLoadDemo={onLoadDemo}
           />
         </section>
