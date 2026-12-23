@@ -1,0 +1,451 @@
+import {
+  AlignmentType,
+  BorderStyle,
+  Document,
+  Footer,
+  ImportedXmlComponent,
+  Packer,
+  PageNumber,
+  Paragraph,
+  type ParagraphChild,
+  TextRun,
+  UnderlineType,
+} from 'docx';
+import temml from 'temml';
+import { mml2omml } from 'mathml2omml';
+import type { DocumentBlock, InlineSegment, StyleProfile } from '../../core/documentModel';
+import { parseDocumentSource, parseInlineSegments } from '../../core/latexParser';
+import { formatQuestionLabel, formatSubquestionLabel } from '../../core/pagination';
+
+const MM_TO_TWIPS = 56.6929;
+
+function normalizeOmmlNamespace(xml: string): string {
+  let out = xml.trim();
+  if (!out.includes('xmlns:m=')) {
+    out = out.replace(
+      '<m:oMath',
+      '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    );
+  }
+  if (!out.includes('xmlns:w=')) {
+    out = out.replace(
+      '<m:oMath',
+      '<m:oMath xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    );
+  }
+  return out;
+}
+
+/**
+ * Converts a LaTeX expression to native editable Word OMML (<m:oMath> / <m:oMathPara>)
+ * completely in the browser using temml + mathml2omml.
+ */
+function buildEditableMathComponent(latex: string, display: boolean): ParagraphChild | null {
+  try {
+    const clean = latex
+      .replace(/\[(illisible|illegible)\]/gi, '\\text{[illisible]}')
+      .trim();
+    if (!clean) return null;
+
+    const mathml = temml.renderToString(clean, {
+      displayMode: display,
+      throwOnError: false,
+      xml: true,
+    });
+    const rawOmml = mml2omml(mathml);
+    if (!rawOmml || !rawOmml.includes('<m:oMath')) {
+      return null;
+    }
+
+    const withNs = normalizeOmmlNamespace(rawOmml);
+    const wrapped = display
+      ? `<m:oMathPara xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${withNs}</m:oMathPara>`
+      : withNs;
+
+    return ImportedXmlComponent.fromXmlString(wrapped) as unknown as ParagraphChild;
+  } catch {
+    return null;
+  }
+}
+
+function buildInlineRuns(
+  segments: InlineSegment[],
+  fontName: string,
+  sizeHalfPt: number,
+  colorHex: string,
+  boldBase = false
+): ParagraphChild[] {
+  const children: ParagraphChild[] = [];
+
+  for (const seg of segments) {
+    if (seg.type === 'math') {
+      const comp = buildEditableMathComponent(seg.value, false);
+      if (comp) {
+        children.push(comp);
+      } else {
+        children.push(
+          new TextRun({
+            text: seg.value,
+            italics: true,
+            font: fontName,
+            size: sizeHalfPt,
+            color: colorHex,
+          })
+        );
+      }
+      continue;
+    }
+
+    if (seg.type === 'illisible') {
+      children.push(
+        new TextRun({
+          text: seg.value,
+          font: 'Courier New',
+          size: Math.max(16, sizeHalfPt - 2),
+          color: '8B2635',
+          underline: { type: UnderlineType.DASH },
+        })
+      );
+      continue;
+    }
+
+    children.push(
+      new TextRun({
+        text: seg.value,
+        font: fontName,
+        size: sizeHalfPt,
+        color: colorHex,
+        bold: boldBase || seg.type === 'bold',
+        italics: seg.type === 'italic',
+        underline: seg.type === 'underline' ? { type: UnderlineType.SINGLE } : undefined,
+      })
+    );
+  }
+
+  return children;
+}
+
+export async function generateDocxBlobBrowser(params: {
+  source: string;
+  style: StyleProfile;
+  title?: string;
+}): Promise<Blob> {
+  const { source, style, title } = params;
+  const blocks: DocumentBlock[] = parseDocumentSource(source);
+
+  const fontName = style.fontFamily === 'sans' ? 'Calibri' : 'Cambria';
+  const sizeHalfPt = Math.round(style.fontSizePt * 2);
+  const accentHex = (style.accentColor || '#141414').replace('#', '').toUpperCase();
+  const lineTwips = Math.round(style.lineHeight * 190);
+
+  const children: Paragraph[] = [];
+
+  for (const block of blocks) {
+    switch (block.type) {
+      case 'pageBreak': {
+        children.push(new Paragraph({ pageBreakBefore: true }));
+        break;
+      }
+      case 'divider': {
+        children.push(
+          new Paragraph({
+            spacing: { before: 120, after: 120 },
+            border: {
+              bottom: { style: BorderStyle.SINGLE, size: 6, color: 'C8C8C4' },
+            },
+          })
+        );
+        break;
+      }
+      case 'title': {
+        children.push(
+          new Paragraph({
+            alignment: style.titleAlignment === 'center' ? AlignmentType.CENTER : AlignmentType.LEFT,
+            keepNext: true,
+            spacing: { before: 60, after: 120, line: lineTwips },
+            border: style.titleRule
+              ? { bottom: { style: BorderStyle.SINGLE, size: 8, color: accentHex } }
+              : undefined,
+            children: buildInlineRuns(
+              parseInlineSegments(block.content),
+              fontName,
+              Math.round(style.fontSizePt * 3.1),
+              accentHex,
+              true
+            ),
+          })
+        );
+        break;
+      }
+      case 'subtitle': {
+        children.push(
+          new Paragraph({
+            alignment: style.titleAlignment === 'center' ? AlignmentType.CENTER : AlignmentType.LEFT,
+            keepNext: true,
+            spacing: { after: 80 },
+            children: buildInlineRuns(
+              parseInlineSegments(block.content),
+              fontName,
+              Math.round(style.fontSizePt * 2.2),
+              '333333'
+            ),
+          })
+        );
+        break;
+      }
+      case 'meta': {
+        children.push(
+          new Paragraph({
+            alignment: style.titleAlignment === 'center' ? AlignmentType.CENTER : AlignmentType.LEFT,
+            spacing: { after: 200 },
+            children: buildInlineRuns(
+              parseInlineSegments(block.content),
+              fontName,
+              Math.max(16, sizeHalfPt - 2),
+              '555555'
+            ),
+          })
+        );
+        break;
+      }
+      case 'exercise': {
+        const text = block.title ? `${block.label} — ${block.title}` : block.label;
+        const border =
+          style.exerciseHeadingStyle === 'boxed'
+            ? {
+                top: { style: BorderStyle.SINGLE, size: 6, color: accentHex, space: 4 },
+                bottom: { style: BorderStyle.SINGLE, size: 6, color: accentHex, space: 4 },
+                left: { style: BorderStyle.SINGLE, size: 6, color: accentHex, space: 6 },
+                right: { style: BorderStyle.SINGLE, size: 6, color: accentHex, space: 6 },
+              }
+            : style.exerciseHeadingStyle === 'rule-below'
+              ? {
+                  bottom: { style: BorderStyle.SINGLE, size: 6, color: accentHex, space: 3 },
+                }
+              : undefined;
+
+        children.push(
+          new Paragraph({
+            keepNext: true,
+            keepLines: true,
+            spacing: { before: 280, after: 120 },
+            border,
+            children: [
+              new TextRun({
+                text,
+                font: fontName,
+                size: Math.round(style.fontSizePt * 2.25),
+                bold: true,
+                color: accentHex,
+                underline:
+                  style.exerciseHeadingStyle === 'underline'
+                    ? { type: UnderlineType.SINGLE }
+                    : undefined,
+              }),
+            ],
+          })
+        );
+        break;
+      }
+      case 'heading': {
+        const mult = block.level === 1 ? 2.5 : block.level === 2 ? 2.2 : 2.0;
+        children.push(
+          new Paragraph({
+            keepNext: true,
+            spacing: { before: 200, after: 100 },
+            children: buildInlineRuns(
+              parseInlineSegments(block.content),
+              fontName,
+              Math.round(style.fontSizePt * mult),
+              accentHex,
+              true
+            ),
+          })
+        );
+        break;
+      }
+      case 'paragraph': {
+        children.push(
+          new Paragraph({
+            spacing: { after: 120, line: lineTwips },
+            children: buildInlineRuns(parseInlineSegments(block.content), fontName, sizeHalfPt, '141414'),
+          })
+        );
+        break;
+      }
+      case 'question': {
+        const label = formatQuestionLabel(block.label, style);
+        children.push(
+          new Paragraph({
+            spacing: { before: 60, after: 100, line: lineTwips },
+            children: [
+              new TextRun({
+                text: `${label} `,
+                font: fontName,
+                size: sizeHalfPt,
+                bold: true,
+                color: accentHex,
+              }),
+              ...buildInlineRuns(parseInlineSegments(block.content), fontName, sizeHalfPt, '141414'),
+            ],
+          })
+        );
+        break;
+      }
+      case 'subquestion': {
+        const label = formatSubquestionLabel(block.label, style);
+        children.push(
+          new Paragraph({
+            indent: { left: 360 },
+            spacing: { before: 40, after: 80, line: lineTwips },
+            children: [
+              new TextRun({
+                text: `${label} `,
+                font: fontName,
+                size: sizeHalfPt,
+                bold: true,
+                color: '141414',
+              }),
+              ...buildInlineRuns(parseInlineSegments(block.content), fontName, sizeHalfPt, '141414'),
+            ],
+          })
+        );
+        break;
+      }
+      case 'displayMath': {
+        const mathComp = buildEditableMathComponent(block.latex, true);
+        const paragraphChildren: ParagraphChild[] = mathComp
+          ? [mathComp]
+          : [
+              new TextRun({
+                text: block.latex,
+                font: 'Cambria Math',
+                italics: true,
+                size: sizeHalfPt,
+                color: '141414',
+              }),
+            ];
+
+        if (block.tag) {
+          paragraphChildren.push(
+            new TextRun({
+              text: `    (${block.tag})`,
+              font: fontName,
+              size: sizeHalfPt,
+              color: '333333',
+            })
+          );
+        }
+
+        children.push(
+          new Paragraph({
+            alignment:
+              style.displayMathAlignment === 'left-indent'
+                ? AlignmentType.LEFT
+                : AlignmentType.CENTER,
+            indent: style.displayMathAlignment === 'left-indent' ? { left: 480 } : undefined,
+            keepLines: true,
+            spacing: { before: 120, after: 140 },
+            children: paragraphChildren,
+          })
+        );
+        break;
+      }
+      case 'callout': {
+        children.push(
+          new Paragraph({
+            keepLines: true,
+            spacing: { before: 140, after: 140, line: lineTwips },
+            indent: { left: 160, right: 160 },
+            shading: { fill: 'F7F7F5' },
+            border: {
+              top: { style: BorderStyle.SINGLE, size: 4, color: 'D2D2CD', space: 6 },
+              bottom: { style: BorderStyle.SINGLE, size: 4, color: 'D2D2CD', space: 6 },
+              left: { style: BorderStyle.SINGLE, size: 4, color: 'D2D2CD', space: 8 },
+              right: { style: BorderStyle.SINGLE, size: 4, color: 'D2D2CD', space: 8 },
+            },
+            children: [
+              new TextRun({
+                text: `${block.label}. `,
+                font: fontName,
+                size: sizeHalfPt,
+                bold: true,
+                color: accentHex,
+              }),
+              ...buildInlineRuns(parseInlineSegments(block.content), fontName, sizeHalfPt, '141414'),
+            ],
+          })
+        );
+        break;
+      }
+      case 'list': {
+        block.items.forEach((item, idx) => {
+          const prefix = block.ordered ? `${idx + 1}. ` : '• ';
+          children.push(
+            new Paragraph({
+              indent: { left: 360 },
+              spacing: { after: 60, line: lineTwips },
+              children: [
+                new TextRun({
+                  text: prefix,
+                  font: fontName,
+                  size: sizeHalfPt,
+                  bold: block.ordered,
+                  color: '141414',
+                }),
+                ...buildInlineRuns(parseInlineSegments(item), fontName, sizeHalfPt, '141414'),
+              ],
+            })
+          );
+        });
+        break;
+      }
+    }
+  }
+
+  const doc = new Document({
+    title: title || 'FolioMath Document',
+    creator: 'FolioMath',
+    description: 'Converted with FolioMath — editable Word equations (OMML).',
+    sections: [
+      {
+        properties: {
+          page: {
+            size: {
+              width: Math.round(210 * MM_TO_TWIPS),
+              height: Math.round(297 * MM_TO_TWIPS),
+            },
+            margin: {
+              top: Math.round(style.marginsMm.top * MM_TO_TWIPS),
+              right: Math.round(style.marginsMm.right * MM_TO_TWIPS),
+              bottom: Math.round(style.marginsMm.bottom * MM_TO_TWIPS),
+              left: Math.round(style.marginsMm.left * MM_TO_TWIPS),
+            },
+          },
+        },
+        footers: style.showPageNumbers
+          ? {
+              default: new Footer({
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    children: [
+                      new TextRun({
+                        children: [PageNumber.CURRENT],
+                        font: fontName,
+                        size: 18,
+                        color: '666666',
+                      }),
+                    ],
+                  }),
+                ],
+              }),
+            }
+          : undefined,
+        children: children.length > 0 ? children : [new Paragraph('')],
+      },
+    ],
+  });
+
+  return Packer.toBlob(doc);
+}

@@ -1,0 +1,155 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-ui: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-serif-doc: "Source Serif 4", Georgia, "Times New Roman", serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body {
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: #f5f5f2;
+    color: #171717;
+  }
+
+  .dark body,
+  html.dark body {
+    background-color: #111214;
+    color: #ecebe6;
+  }
+}
+
+.font-ui {
+  font-family: var(--font-ui);
+}
+
+.font-doc-serif {
+  font-family: var(--font-serif-doc);
+}
+
+.font-code {
+  font-family: var(--font-mono);
+}
+
+/* Keep rendered A4 pages crisp white even in dark mode */
+.a4-paper {
+  background-color: #ffffff !important;
+  color: #141414 !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 8px 28px rgba(0, 0, 0, 0.06);
+}
+
+.dark .a4-paper {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.a4-paper .katex {
+  color: #111111 !important;
+  font-size: 1.04em;
+}
+
+.a4-paper .katex-display {
+  margin: 0.45em 0 !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.15em 0;
+}
+
+.a4-block {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.a4-heading {
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.illisible-mark {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  color: #8b2635;
+  border-bottom: 1px dashed #8b2635;
+  padding: 0 0.15em;
+}
+
+/* Crisp A4 Print-to-PDF stylesheet */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #141414 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-container {
+    display: block !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    gap: 0 !important;
+  }
+
+  .a4-paper {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    width: 210mm !important;
+    min-height: 297mm !important;
+    page-break-after: always;
+    break-after: page;
+    transform: none !important;
+  }
+
+  .a4-paper:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+}
+
+/* Subtle custom scrollbars for split panes */
+.thin-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(120, 120, 115, 0.28);
+  border-radius: 999px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(120, 120, 115, 0.48);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

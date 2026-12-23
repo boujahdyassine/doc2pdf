@@ -1,0 +1,6 @@
+{
+  "name": "FolioMath",
+  "description": "Turn photos of printed math exercise sheets into clean, LaTeX-style typeset PDF, editable Word (.docx), and LaTeX (.tex) documents using Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

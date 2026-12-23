@@ -1,0 +1,714 @@
+import { jsPDF } from 'jspdf';
+import 'svg2pdf.js';
+import { mathjax } from 'mathjax-full/js/mathjax.js';
+import { TeX } from 'mathjax-full/js/input/tex.js';
+import { SVG } from 'mathjax-full/js/output/svg.js';
+import { liteAdaptor } from 'mathjax-full/js/adaptors/liteAdaptor.js';
+import { RegisterHTMLHandler } from 'mathjax-full/js/handlers/html.js';
+import { AllPackages } from 'mathjax-full/js/input/tex/AllPackages.js';
+import type { DocumentBlock, InlineSegment, StyleProfile } from '../../core/documentModel';
+import { parseDocumentSource, parseInlineSegments } from '../../core/latexParser';
+import { formatQuestionLabel, formatSubquestionLabel } from '../../core/pagination';
+
+const A4_WIDTH_PT = 595.28;
+const A4_HEIGHT_PT = 841.89;
+const MM_TO_PT = 72 / 25.4;
+
+// Singleton MathJax TeX -> SVG compiler running 100% in the browser
+const adaptor = liteAdaptor();
+RegisterHTMLHandler(adaptor);
+const texInput = new TeX({ packages: AllPackages });
+const svgOutput = new SVG({ fontCache: 'none' });
+const mjDocument = mathjax.document('', { InputJax: texInput, OutputJax: svgOutput });
+
+interface MathSvgPayload {
+  svgEl: SVGSVGElement;
+  widthPt: number;
+  heightPt: number;
+  verticalAlignPt: number;
+}
+
+function renderTexToSvgElement(
+  latex: string,
+  display: boolean,
+  fontSizePt: number
+): MathSvgPayload | null {
+  try {
+    const clean = latex
+      .replace(/\[(illisible|illegible)\]/gi, '\\color{#8B2635}{\\text{[illisible]}}')
+      .trim();
+    if (!clean) return null;
+
+    const node = mjDocument.convert(clean, { display });
+    const rawSvg = adaptor.innerHTML(node);
+    const widthMatch = rawSvg.match(/width="([\d.]+)ex"/);
+    const heightMatch = rawSvg.match(/height="([\d.]+)ex"/);
+    const vaMatch = rawSvg.match(/vertical-align:\s*([-\d.]+)ex/);
+
+    const exToPt = fontSizePt * 0.465;
+    const widthEx = widthMatch ? parseFloat(widthMatch[1]) : 4;
+    const heightEx = heightMatch ? parseFloat(heightMatch[1]) : 2;
+    const vaEx = vaMatch ? parseFloat(vaMatch[1]) : 0;
+
+    const widthPt = Math.max(1, widthEx * exToPt);
+    const heightPt = Math.max(1, heightEx * exToPt);
+
+    const normalized = rawSvg.replace(/currentColor/g, '#141414');
+    const parser = new DOMParser();
+    const xmlDoc = parser.parseFromString(normalized, 'image/svg+xml');
+    const svgEl = xmlDoc.documentElement as unknown as SVGSVGElement;
+    if (!svgEl || svgEl.tagName.toLowerCase() !== 'svg') return null;
+
+    svgEl.setAttribute('width', String(widthPt));
+    svgEl.setAttribute('height', String(heightPt));
+
+    return {
+      svgEl,
+      widthPt,
+      heightPt,
+      verticalAlignPt: vaEx * exToPt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex.slice(1) : '141414';
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+/**
+ * Replaces rare Unicode punctuation unsupported by WinAnsi built-in PDF fonts
+ * while preserving all standard French accented letters (é è ê ë à â ç î ï ô ö ù û ü œ « »).
+ */
+function sanitizePdfText(text: string): string {
+  return text
+    .replace(/\u202f/g, ' ')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\u2010-\u2012]/g, '-')
+    .replace(/\u2212/g, '-');
+}
+
+interface PdfToken {
+  kind: 'word' | 'space' | 'math' | 'illisible';
+  text?: string;
+  fontName: 'times' | 'helvetica' | 'courier';
+  fontStyle: 'normal' | 'bold' | 'italic' | 'bolditalic';
+  colorHex: string;
+  underline?: boolean;
+  math?: MathSvgPayload;
+  width: number;
+  height: number;
+  descent: number;
+}
+
+interface PdfLine {
+  tokens: PdfToken[];
+  width: number;
+  ascent: number;
+  descent: number;
+  lineHeight: number;
+}
+
+function measureTextWidth(
+  doc: jsPDF,
+  text: string,
+  fontName: 'times' | 'helvetica' | 'courier',
+  fontStyle: 'normal' | 'bold' | 'italic' | 'bolditalic',
+  fontSizePt: number
+): number {
+  doc.setFont(fontName, fontStyle);
+  doc.setFontSize(fontSizePt);
+  return doc.getTextWidth(text);
+}
+
+function tokenizeInline(
+  doc: jsPDF,
+  segments: InlineSegment[],
+  baseFont: 'times' | 'helvetica',
+  fontSizePt: number,
+  colorHex = '#141414',
+  forceBold = false
+): PdfToken[] {
+  const tokens: PdfToken[] = [];
+
+  for (const seg of segments) {
+    if (seg.type === 'math') {
+      const math = renderTexToSvgElement(seg.value, false, fontSizePt);
+      if (math) {
+        const descent = Math.max(0, -math.verticalAlignPt);
+        tokens.push({
+          kind: 'math',
+          fontName: baseFont,
+          fontStyle: 'normal',
+          colorHex,
+          math,
+          width: math.widthPt,
+          height: math.heightPt,
+          descent,
+        });
+      } else {
+        const clean = sanitizePdfText(seg.value);
+        tokens.push({
+          kind: 'word',
+          text: clean,
+          fontName: baseFont,
+          fontStyle: 'italic',
+          colorHex,
+          width: measureTextWidth(doc, clean, baseFont, 'italic', fontSizePt),
+          height: fontSizePt,
+          descent: fontSizePt * 0.2,
+        });
+      }
+      continue;
+    }
+
+    if (seg.type === 'illisible') {
+      const fSize = fontSizePt * 0.88;
+      tokens.push({
+        kind: 'illisible',
+        text: seg.value,
+        fontName: 'courier',
+        fontStyle: 'normal',
+        colorHex: '#8B2635',
+        underline: true,
+        width: measureTextWidth(doc, seg.value, 'courier', 'normal', fSize),
+        height: fontSizePt,
+        descent: fontSizePt * 0.2,
+      });
+      continue;
+    }
+
+    const fontStyle: PdfToken['fontStyle'] =
+      seg.type === 'bold'
+        ? 'bold'
+        : seg.type === 'italic'
+          ? forceBold
+            ? 'bolditalic'
+            : 'italic'
+          : forceBold
+            ? 'bold'
+            : 'normal';
+
+    const clean = sanitizePdfText(seg.value);
+    const parts = clean.split(/(\s+)/);
+    for (const part of parts) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) {
+        tokens.push({
+          kind: 'space',
+          text: ' ',
+          fontName: baseFont,
+          fontStyle,
+          colorHex,
+          underline: seg.type === 'underline',
+          width: measureTextWidth(doc, ' ', baseFont, fontStyle, fontSizePt),
+          height: fontSizePt,
+          descent: fontSizePt * 0.2,
+        });
+      } else {
+        tokens.push({
+          kind: 'word',
+          text: part,
+          fontName: baseFont,
+          fontStyle,
+          colorHex,
+          underline: seg.type === 'underline',
+          width: measureTextWidth(doc, part, baseFont, fontStyle, fontSizePt),
+          height: fontSizePt,
+          descent: fontSizePt * 0.2,
+        });
+      }
+    }
+  }
+
+  return tokens;
+}
+
+function wrapTokens(
+  tokens: PdfToken[],
+  maxWidth: number,
+  fontSizePt: number,
+  lineHeightMult: number
+): PdfLine[] {
+  const minLineHeight = fontSizePt * lineHeightMult;
+  const lines: PdfLine[] = [];
+  let current: PdfToken[] = [];
+  let curWidth = 0;
+
+  const flush = () => {
+    while (current.length > 0 && current[current.length - 1].kind === 'space') {
+      curWidth -= current.pop()!.width;
+    }
+    if (current.length === 0) return;
+
+    let maxAscent = fontSizePt * 0.85;
+    let maxDescent = fontSizePt * 0.25;
+    for (const t of current) {
+      if (t.kind === 'math' && t.math) {
+        const asc = Math.max(fontSizePt * 0.85, t.height - t.descent);
+        if (asc > maxAscent) maxAscent = asc;
+        if (t.descent > maxDescent) maxDescent = t.descent;
+      }
+    }
+    lines.push({
+      tokens: current,
+      width: curWidth,
+      ascent: maxAscent,
+      descent: maxDescent,
+      lineHeight: Math.max(minLineHeight, maxAscent + maxDescent + fontSizePt * 0.24),
+    });
+    current = [];
+    curWidth = 0;
+  };
+
+  for (const t of tokens) {
+    if (t.kind === 'space' && current.length === 0) continue;
+    if (current.length > 0 && curWidth + t.width > maxWidth && t.kind !== 'space') {
+      flush();
+    }
+    current.push(t);
+    curWidth += t.width;
+  }
+  flush();
+
+  return lines;
+}
+
+function totalHeight(lines: PdfLine[]): number {
+  return lines.reduce((sum, l) => sum + l.lineHeight, 0);
+}
+
+async function drawLines(
+  doc: jsPDF,
+  lines: PdfLine[],
+  startX: number,
+  startY: number,
+  fontSizePt: number,
+  align: 'left' | 'center' = 'left',
+  maxWidth = 0
+): Promise<number> {
+  let y = startY;
+  for (const line of lines) {
+    let x = startX;
+    if (align === 'center' && maxWidth > 0) {
+      x = startX + Math.max(0, (maxWidth - line.width) / 2);
+    }
+    const baselineY = y + line.ascent;
+
+    for (const tok of line.tokens) {
+      if (tok.kind === 'math' && tok.math) {
+        const svgTop = baselineY - (tok.height - tok.descent);
+        await doc.svg(tok.math.svgEl, {
+          x,
+          y: svgTop,
+          width: tok.math.widthPt,
+          height: tok.math.heightPt,
+        });
+        x += tok.width;
+      } else {
+        const fSize = tok.kind === 'illisible' ? fontSizePt * 0.88 : fontSizePt;
+        const [r, g, b] = hexToRgb(tok.colorHex);
+        doc.setFont(tok.fontName, tok.fontStyle);
+        doc.setFontSize(fSize);
+        doc.setTextColor(r, g, b);
+        doc.text(tok.text || '', x, baselineY);
+        if (tok.underline && tok.text && tok.text.trim().length > 0) {
+          doc.setDrawColor(r, g, b);
+          doc.setLineWidth(tok.kind === 'illisible' ? 0.55 : 0.6);
+          doc.line(x, baselineY + 1.4, x + tok.width, baselineY + 1.4);
+        }
+        x += tok.width;
+      }
+    }
+    y += line.lineHeight;
+  }
+  return y;
+}
+
+/**
+ * Generates a selectable-text A4 PDF with razor-sharp vector SVG math equations
+ * completely in the browser (works offline and on GitHub Pages with no backend).
+ */
+export async function generatePdfBlobBrowser(params: {
+  source: string;
+  style: StyleProfile;
+  title?: string;
+}): Promise<Blob> {
+  const { source, style, title } = params;
+  const blocks = parseDocumentSource(source);
+  const baseFont: 'times' | 'helvetica' = style.fontFamily === 'sans' ? 'helvetica' : 'times';
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'pt',
+    format: 'a4',
+    compress: true,
+  });
+
+  doc.setProperties({
+    title: title || 'FolioMath Document',
+    creator: 'FolioMath',
+  });
+
+  const marginTop = style.marginsMm.top * MM_TO_PT;
+  const marginRight = style.marginsMm.right * MM_TO_PT;
+  const marginBottom = style.marginsMm.bottom * MM_TO_PT;
+  const marginLeft = style.marginsMm.left * MM_TO_PT;
+  const contentWidth = A4_WIDTH_PT - marginLeft - marginRight;
+  const footerReserve = style.showPageNumbers ? 24 : 0;
+  const bottomLimit = A4_HEIGHT_PT - marginBottom - footerReserve;
+
+  const accentHex = /^#[0-9a-fA-F]{6}$/.test(style.accentColor)
+    ? style.accentColor
+    : '#141414';
+  const [ar, ag, ab] = hexToRgb(accentHex);
+
+  let y = marginTop;
+
+  const drawHeaderRule = () => {
+    if (style.showHeaderRule) {
+      doc.setDrawColor(200, 200, 196);
+      doc.setLineWidth(0.5);
+      const ruleY = Math.max(20, marginTop - 10);
+      doc.line(marginLeft, ruleY, A4_WIDTH_PT - marginRight, ruleY);
+    }
+  };
+
+  const addNewPage = () => {
+    doc.addPage('a4', 'portrait');
+    y = marginTop;
+    drawHeaderRule();
+  };
+
+  const ensureSpace = (neededPt: number) => {
+    if (y > marginTop + 2 && y + neededPt > bottomLimit) {
+      addNewPage();
+    }
+  };
+
+  drawHeaderRule();
+
+  const estimateHeight = (block: DocumentBlock): number => {
+    switch (block.type) {
+      case 'title': {
+        const fsTitle = style.fontSizePt * 1.65;
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsTitle, accentHex, true);
+        return totalHeight(wrapTokens(toks, contentWidth, fsTitle, 1.25)) + (style.titleRule ? 14 : 8);
+      }
+      case 'subtitle': {
+        const fsSub = style.fontSizePt * 1.12;
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsSub, '#333333');
+        return totalHeight(wrapTokens(toks, contentWidth, fsSub, 1.3)) + 6;
+      }
+      case 'meta': {
+        const fsMeta = style.fontSizePt * 0.9;
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsMeta, '#555555');
+        return totalHeight(wrapTokens(toks, contentWidth, fsMeta, 1.3)) + 12;
+      }
+      case 'exercise':
+        return style.fontSizePt * 2.1 + 16;
+      case 'heading':
+        return style.fontSizePt * 1.8 + 10;
+      case 'paragraph': {
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt);
+        return totalHeight(wrapTokens(toks, contentWidth, style.fontSizePt, style.lineHeight)) + 6;
+      }
+      case 'question': {
+        const label = formatQuestionLabel(block.label, style);
+        const toks = [
+          ...tokenizeInline(doc, [{ type: 'bold', value: `${label} ` }], baseFont, style.fontSizePt, accentHex),
+          ...tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt),
+        ];
+        return totalHeight(wrapTokens(toks, contentWidth, style.fontSizePt, style.lineHeight)) + 6;
+      }
+      case 'subquestion': {
+        const label = formatSubquestionLabel(block.label, style);
+        const toks = [
+          ...tokenizeInline(doc, [{ type: 'bold', value: `${label} ` }], baseFont, style.fontSizePt, '#141414'),
+          ...tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt),
+        ];
+        return totalHeight(wrapTokens(toks, contentWidth - 18, style.fontSizePt, style.lineHeight)) + 5;
+      }
+      case 'displayMath': {
+        const info = renderTexToSvgElement(block.latex, true, style.fontSizePt);
+        if (!info) return style.fontSizePt * 2.4;
+        const scale = info.widthPt > contentWidth ? contentWidth / info.widthPt : 1;
+        return info.heightPt * scale + 16;
+      }
+      case 'callout': {
+        const toks = [
+          ...tokenizeInline(doc, [{ type: 'bold', value: `${block.label}. ` }], baseFont, style.fontSizePt, accentHex),
+          ...tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt),
+        ];
+        return totalHeight(wrapTokens(toks, contentWidth - 24, style.fontSizePt, style.lineHeight)) + 20;
+      }
+      case 'list': {
+        let sum = 6;
+        block.items.forEach((item, idx) => {
+          const prefix = block.ordered ? `${idx + 1}. ` : '• ';
+          const toks = tokenizeInline(doc, parseInlineSegments(prefix + item), baseFont, style.fontSizePt);
+          sum += totalHeight(wrapTokens(toks, contentWidth - 18, style.fontSizePt, style.lineHeight)) + 3;
+        });
+        return sum;
+      }
+      case 'divider':
+        return 14;
+      case 'pageBreak':
+        return 0;
+    }
+  };
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+
+    if (block.type === 'pageBreak') {
+      addNewPage();
+      continue;
+    }
+
+    const selfH = estimateHeight(block);
+    const nextAttach =
+      (block.type === 'exercise' || block.type === 'heading' || block.type === 'title') &&
+      i + 1 < blocks.length &&
+      blocks[i + 1].type !== 'pageBreak'
+        ? Math.min(180, estimateHeight(blocks[i + 1]))
+        : 0;
+
+    ensureSpace(selfH + nextAttach);
+
+    switch (block.type) {
+      case 'title': {
+        const fsTitle = style.fontSizePt * 1.65;
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsTitle, accentHex, true);
+        const lines = wrapTokens(toks, contentWidth, fsTitle, 1.25);
+        y = await drawLines(
+          doc,
+          lines,
+          marginLeft,
+          y,
+          fsTitle,
+          style.titleAlignment === 'center' ? 'center' : 'left',
+          contentWidth
+        );
+        if (style.titleRule) {
+          y += 4;
+          doc.setDrawColor(ar, ag, ab);
+          doc.setLineWidth(0.9);
+          doc.line(marginLeft, y, A4_WIDTH_PT - marginRight, y);
+          y += 6;
+        } else {
+          y += 4;
+        }
+        break;
+      }
+      case 'subtitle': {
+        const fsSub = style.fontSizePt * 1.12;
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsSub, '#333333');
+        const lines = wrapTokens(toks, contentWidth, fsSub, 1.3);
+        y = await drawLines(
+          doc,
+          lines,
+          marginLeft,
+          y,
+          fsSub,
+          style.titleAlignment === 'center' ? 'center' : 'left',
+          contentWidth
+        );
+        y += 4;
+        break;
+      }
+      case 'meta': {
+        const fsMeta = style.fontSizePt * 0.9;
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsMeta, '#555555');
+        const lines = wrapTokens(toks, contentWidth, fsMeta, 1.3);
+        y = await drawLines(
+          doc,
+          lines,
+          marginLeft,
+          y,
+          fsMeta,
+          style.titleAlignment === 'center' ? 'center' : 'left',
+          contentWidth
+        );
+        y += 12;
+        break;
+      }
+      case 'exercise': {
+        if (y > marginTop + 4) y += 12;
+        const fsEx = style.fontSizePt * 1.14;
+        const fullText = sanitizePdfText(block.title ? `${block.label} — ${block.title}` : block.label);
+        const textW = Math.min(contentWidth, measureTextWidth(doc, fullText, baseFont, 'bold', fsEx));
+
+        doc.setFont(baseFont, 'bold');
+        doc.setFontSize(fsEx);
+        doc.setTextColor(ar, ag, ab);
+
+        if (style.exerciseHeadingStyle === 'boxed') {
+          const boxH = fsEx + 10;
+          doc.setDrawColor(ar, ag, ab);
+          doc.setLineWidth(0.9);
+          doc.rect(marginLeft, y, Math.min(contentWidth, textW + 18), boxH);
+          doc.text(fullText, marginLeft + 9, y + fsEx + 1.5);
+          y += boxH + 9;
+        } else if (style.exerciseHeadingStyle === 'underline') {
+          doc.text(fullText, marginLeft, y + fsEx);
+          doc.setDrawColor(ar, ag, ab);
+          doc.setLineWidth(0.8);
+          doc.line(marginLeft, y + fsEx + 2, marginLeft + textW, y + fsEx + 2);
+          y += fsEx * 1.55 + 6;
+        } else if (style.exerciseHeadingStyle === 'rule-below') {
+          doc.text(fullText, marginLeft, y + fsEx);
+          y += fsEx + 4;
+          doc.setDrawColor(ar, ag, ab);
+          doc.setLineWidth(0.7);
+          doc.line(marginLeft, y, A4_WIDTH_PT - marginRight, y);
+          y += 8;
+        } else {
+          doc.text(fullText, marginLeft, y + fsEx);
+          y += fsEx * 1.5 + 4;
+        }
+        break;
+      }
+      case 'heading': {
+        if (y > marginTop + 4) y += 8;
+        const mult = block.level === 1 ? 1.25 : block.level === 2 ? 1.1 : 1.02;
+        const fsH = style.fontSizePt * mult;
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsH, accentHex, true);
+        const lines = wrapTokens(toks, contentWidth, fsH, 1.3);
+        y = await drawLines(doc, lines, marginLeft, y, fsH);
+        y += 5;
+        break;
+      }
+      case 'paragraph': {
+        const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt);
+        const lines = wrapTokens(toks, contentWidth, style.fontSizePt, style.lineHeight);
+        y = await drawLines(doc, lines, marginLeft, y, style.fontSizePt);
+        y += 6;
+        break;
+      }
+      case 'question': {
+        const label = formatQuestionLabel(block.label, style);
+        const toks = [
+          ...tokenizeInline(doc, [{ type: 'bold', value: `${label} ` }], baseFont, style.fontSizePt, accentHex),
+          ...tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt),
+        ];
+        const lines = wrapTokens(toks, contentWidth, style.fontSizePt, style.lineHeight);
+        y = await drawLines(doc, lines, marginLeft, y, style.fontSizePt);
+        y += 6;
+        break;
+      }
+      case 'subquestion': {
+        const label = formatSubquestionLabel(block.label, style);
+        const toks = [
+          ...tokenizeInline(doc, [{ type: 'bold', value: `${label} ` }], baseFont, style.fontSizePt, '#141414'),
+          ...tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt),
+        ];
+        const lines = wrapTokens(toks, contentWidth - 18, style.fontSizePt, style.lineHeight);
+        y = await drawLines(doc, lines, marginLeft + 18, y, style.fontSizePt);
+        y += 5;
+        break;
+      }
+      case 'displayMath': {
+        y += 4;
+        const info = renderTexToSvgElement(block.latex, true, style.fontSizePt);
+        if (info) {
+          const availW = block.tag ? contentWidth - 42 : contentWidth;
+          const scale = info.widthPt > availW ? availW / info.widthPt : 1;
+          const drawW = info.widthPt * scale;
+          const drawH = info.heightPt * scale;
+          const x =
+            style.displayMathAlignment === 'left-indent'
+              ? marginLeft + 24
+              : marginLeft + (contentWidth - drawW) / 2;
+
+          await doc.svg(info.svgEl, {
+            x,
+            y,
+            width: drawW,
+            height: drawH,
+          });
+
+          if (block.tag) {
+            doc.setFont(baseFont, 'normal');
+            doc.setFontSize(style.fontSizePt);
+            doc.setTextColor(34, 34, 34);
+            doc.text(
+              `(${block.tag})`,
+              A4_WIDTH_PT - marginRight,
+              y + drawH / 2 + style.fontSizePt * 0.35,
+              { align: 'right' }
+            );
+          }
+          y += drawH + 10;
+        } else {
+          doc.setFont('courier', 'normal');
+          doc.setFontSize(style.fontSizePt * 0.85);
+          doc.setTextColor(51, 51, 51);
+          const wrapped = doc.splitTextToSize(sanitizePdfText(block.latex), contentWidth - 32);
+          doc.text(wrapped, marginLeft + 16, y + style.fontSizePt);
+          y += wrapped.length * style.fontSizePt * 1.3 + 8;
+        }
+        break;
+      }
+      case 'callout': {
+        const innerW = contentWidth - 24;
+        const toks = [
+          ...tokenizeInline(doc, [{ type: 'bold', value: `${block.label}. ` }], baseFont, style.fontSizePt, accentHex),
+          ...tokenizeInline(doc, parseInlineSegments(block.content), baseFont, style.fontSizePt),
+        ];
+        const lines = wrapTokens(toks, innerW, style.fontSizePt, style.lineHeight);
+        const boxH = totalHeight(lines) + 14;
+        doc.setFillColor(247, 247, 245);
+        doc.setDrawColor(210, 210, 205);
+        doc.setLineWidth(0.75);
+        doc.rect(marginLeft, y, contentWidth, boxH, 'FD');
+        await drawLines(doc, lines, marginLeft + 12, y + 7, style.fontSizePt);
+        y += boxH + 10;
+        break;
+      }
+      case 'list': {
+        for (let idx = 0; idx < block.items.length; idx += 1) {
+          const item = block.items[idx];
+          const prefix = block.ordered ? `${idx + 1}. ` : '• ';
+          const toks = tokenizeInline(doc, parseInlineSegments(prefix + item), baseFont, style.fontSizePt);
+          const lines = wrapTokens(toks, contentWidth - 18, style.fontSizePt, style.lineHeight);
+          const h = totalHeight(lines) + 3;
+          ensureSpace(h);
+          y = await drawLines(doc, lines, marginLeft + 14, y, style.fontSizePt);
+          y += 3;
+        }
+        y += 4;
+        break;
+      }
+      case 'divider': {
+        y += 4;
+        doc.setDrawColor(204, 204, 202);
+        doc.setLineWidth(0.6);
+        doc.line(marginLeft, y, A4_WIDTH_PT - marginRight, y);
+        y += 10;
+        break;
+      }
+    }
+  }
+
+  if (style.showPageNumbers) {
+    const totalPages = doc.getNumberOfPages();
+    for (let p = 1; p <= totalPages; p += 1) {
+      doc.setPage(p);
+      doc.setFont(baseFont, 'normal');
+      doc.setFontSize(9.5);
+      doc.setTextColor(85, 85, 85);
+      doc.text(`${p}`, A4_WIDTH_PT / 2, A4_HEIGHT_PT - Math.max(20, marginBottom - 10), {
+        align: 'center',
+      });
+    }
+  }
+
+  return doc.output('blob');
+}

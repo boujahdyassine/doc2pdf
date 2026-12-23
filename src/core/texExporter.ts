@@ -1,0 +1,155 @@
+import type { DocumentBlock, StyleProfile } from './documentModel';
+import { parseDocumentSource, parseInlineSegments } from './latexParser';
+import { formatQuestionLabel, formatSubquestionLabel } from './pagination';
+
+function escapeLatexText(text: string): string {
+  return text
+    .replace(/\\/g, '\\textbackslash{}')
+    .replace(/([&%#_{}])/g, '\\$1')
+    .replace(/~/g, '\\textasciitilde{}')
+    .replace(/\^/g, '\\textasciicircum{}');
+}
+
+function serializeInlineToTex(text: string): string {
+  const segments = parseInlineSegments(text);
+  return segments
+    .map((seg) => {
+      switch (seg.type) {
+        case 'math':
+          return `$${seg.value}$`;
+        case 'bold':
+          return `\\textbf{${serializeInlineToTex(seg.value)}}`;
+        case 'italic':
+          return `\\emph{${serializeInlineToTex(seg.value)}}`;
+        case 'underline':
+          return `\\underline{${serializeInlineToTex(seg.value)}}`;
+        case 'illisible':
+          return `\\textcolor{illisible}{\\texttt{${escapeLatexText(seg.value)}}}`;
+        case 'text':
+          return escapeLatexText(seg.value);
+      }
+    })
+    .join('');
+}
+
+function renderExerciseTex(label: string, title: string | undefined, style: StyleProfile): string {
+  const full = title ? `${serializeInlineToTex(label)} — ${serializeInlineToTex(title)}` : serializeInlineToTex(label);
+  switch (style.exerciseHeadingStyle) {
+    case 'underline':
+      return `\\vspace{1.1em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{\\underline{${full}}}}\\\\[0.45em]`;
+    case 'boxed':
+      return `\\vspace{1.1em}\n\\noindent\\fcolorbox{accent}{white}{\\strut\\hspace{0.4em}{\\large\\bfseries\\textcolor{accent}{${full}}}\\hspace{0.4em}}\\\\[0.45em]`;
+    case 'rule-below':
+      return `\\vspace{1.1em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${full}}}\\\\[-0.2em]\n\\textcolor{accent}{\\rule{\\linewidth}{0.6pt}}\\\\[0.4em]`;
+    case 'bold':
+      return `\\vspace{1.1em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${full}}}\\\\[0.4em]`;
+  }
+}
+
+function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
+  switch (block.type) {
+    case 'title': {
+      const env = style.titleAlignment === 'center' ? 'center' : 'flushleft';
+      const rule = style.titleRule ? '\n\\vspace{0.3em}\\noindent\\textcolor{accent}{\\rule{\\linewidth}{0.8pt}}\n' : '';
+      return `\\begin{${env}}\n{\\LARGE\\bfseries\\textcolor{accent}{${serializeInlineToTex(block.content)}}}\n\\end{${env}}${rule}`;
+    }
+    case 'subtitle': {
+      const env = style.titleAlignment === 'center' ? 'center' : 'flushleft';
+      return `\\begin{${env}}\n{\\large ${serializeInlineToTex(block.content)}}\n\\end{${env}}`;
+    }
+    case 'meta': {
+      const env = style.titleAlignment === 'center' ? 'center' : 'flushleft';
+      return `\\begin{${env}}\n{\\small\\color{gray} ${serializeInlineToTex(block.content)}}\n\\end{${env}}`;
+    }
+    case 'exercise':
+      return renderExerciseTex(block.label, block.title, style);
+    case 'heading': {
+      if (block.level === 1) return `\\section*{${serializeInlineToTex(block.content)}}`;
+      if (block.level === 2) return `\\subsection*{${serializeInlineToTex(block.content)}}`;
+      return `\\subsubsection*{${serializeInlineToTex(block.content)}}`;
+    }
+    case 'question': {
+      const label = escapeLatexText(formatQuestionLabel(block.label, style));
+      return `\\noindent\\textbf{${label}}~${serializeInlineToTex(block.content)}\\\\[0.35em]`;
+    }
+    case 'subquestion': {
+      const label = escapeLatexText(formatSubquestionLabel(block.label, style));
+      return `\\noindent\\hspace*{1.4em}\\textbf{${label}}~${serializeInlineToTex(block.content)}\\\\[0.25em]`;
+    }
+    case 'paragraph':
+      return `${serializeInlineToTex(block.content)}\n`;
+    case 'displayMath': {
+      const hasEnv = /^\\begin\{(align\*?|equation\*?|gather\*?|multline\*?)\}/.test(block.latex.trim());
+      if (hasEnv) {
+        return block.latex.trim();
+      }
+      const tag = block.tag ? ` \\tag{${block.tag}}` : '';
+      return `\\[\n${block.latex.trim()}${tag}\n\\]`;
+    }
+    case 'list': {
+      const env = block.ordered ? 'enumerate' : 'itemize';
+      const items = block.items.map((it) => `  \\item ${serializeInlineToTex(it)}`).join('\n');
+      return `\\begin{${env}}\n${items}\n\\end{${env}}`;
+    }
+    case 'callout':
+      return `\\begin{quote}\n\\noindent\\textbf{${serializeInlineToTex(block.label)}.}~${serializeInlineToTex(block.content)}\n\\end{quote}`;
+    case 'divider':
+      return '\\vspace{0.5em}\\noindent\\rule{\\linewidth}{0.4pt}\\vspace{0.5em}';
+    case 'pageBreak':
+      return '\\newpage';
+  }
+}
+
+export function exportToLatex(source: string, style: StyleProfile, title?: string): string {
+  const blocks = parseDocumentSource(source);
+  const accentHex = style.accentColor.replace('#', '').toUpperCase() || '141414';
+  const fontSize = [10, 11, 12].reduce((prev, curr) =>
+    Math.abs(curr - style.fontSizePt) < Math.abs(prev - style.fontSizePt) ? curr : prev
+  );
+
+  const fontSetup =
+    style.fontFamily === 'sans'
+      ? '\\usepackage{helvet}\n\\renewcommand{\\familydefault}{\\sfdefault}'
+      : '\\usepackage{lmodern}';
+
+  const pageStyle = style.showPageNumbers ? '\\pagestyle{plain}' : '\\pagestyle{empty}';
+  const columnsOpt = style.columns === 2 ? ',twocolumn' : '';
+  const fleqnOpt = style.displayMathAlignment === 'left-indent' ? ',fleqn' : '';
+
+  const preamble = `\\documentclass[${fontSize}pt,a4paper${columnsOpt}${fleqnOpt}]{article}
+\\usepackage[utf8]{inputenc}
+\\usepackage[T1]{fontenc}
+\\usepackage[french]{babel}
+\\usepackage{amsmath,amssymb,amsthm,mathtools}
+\\usepackage{geometry}
+\\usepackage{xcolor}
+\\usepackage{ulem}
+\\normalem
+\\usepackage{setspace}
+\\usepackage{enumitem}
+${fontSetup}
+
+\\geometry{
+  a4paper,
+  top=${style.marginsMm.top}mm,
+  right=${style.marginsMm.right}mm,
+  bottom=${style.marginsMm.bottom}mm,
+  left=${style.marginsMm.left}mm
+}
+
+\\definecolor{accent}{HTML}{${accentHex}}
+\\definecolor{illisible}{HTML}{8B2635}
+
+\\setstretch{${(style.lineHeight / 1.2).toFixed(2)}}
+\\setlength{\\parindent}{0pt}
+\\setlength{\\parskip}{0.45em}
+${pageStyle}
+
+% Exported by FolioMath${title ? ` — ${title.replace(/[\r\n]/g, ' ')}` : ''}
+\\begin{document}
+`;
+
+  const body = blocks.map((b) => renderBlockToTex(b, style)).join('\n\n');
+
+  return `${preamble}\n${body}\n\n\\end{document}\n`;
+}

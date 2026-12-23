@@ -1,0 +1,421 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import katex from 'katex';
+import { Minus, Plus, FileText } from 'lucide-react';
+import type { DocumentBlock, InlineSegment, StyleProfile } from '../core/documentModel';
+import { parseDocumentSource, parseInlineSegments } from '../core/latexParser';
+import { formatQuestionLabel, formatSubquestionLabel, paginateBlocks } from '../core/pagination';
+
+function MathSpan({ latex, display }: { latex: string; display: boolean }) {
+  const ref = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const sanitized = latex.replace(
+      /\[(illisible|illegible)\]/gi,
+      '\\textcolor{#8b2635}{\\text{[illisible]}}'
+    );
+    try {
+      katex.render(sanitized, el, {
+        displayMode: display,
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+    } catch {
+      el.textContent = latex;
+    }
+  }, [latex, display]);
+
+  return (
+    <span
+      ref={ref}
+      className={display ? 'block w-full overflow-x-auto' : 'inline'}
+    />
+  );
+}
+
+function renderInlineNodes(segments: InlineSegment[], keyPrefix: string) {
+  return segments.map((seg, idx) => {
+    const key = `${keyPrefix}_${idx}`;
+    switch (seg.type) {
+      case 'math':
+        return <MathSpan key={key} latex={seg.value} display={false} />;
+      case 'bold':
+        return (
+          <strong key={key} className="font-semibold">
+            {renderInlineNodes(parseInlineSegments(seg.value), key)}
+          </strong>
+        );
+      case 'italic':
+        return (
+          <em key={key} className="italic">
+            {renderInlineNodes(parseInlineSegments(seg.value), key)}
+          </em>
+        );
+      case 'underline':
+        return (
+          <span key={key} className="underline underline-offset-2">
+            {renderInlineNodes(parseInlineSegments(seg.value), key)}
+          </span>
+        );
+      case 'illisible':
+        return (
+          <span key={key} className="illisible-mark">
+            {seg.value}
+          </span>
+        );
+      case 'text':
+        return <span key={key}>{seg.value}</span>;
+    }
+  });
+}
+
+function BlockRenderer({ block, style }: { block: DocumentBlock; style: StyleProfile }) {
+  const accent = /^#[0-9a-fA-F]{6}$/.test(style.accentColor)
+    ? style.accentColor
+    : '#141414';
+
+  switch (block.type) {
+    case 'title':
+      return (
+        <header
+          className={`a4-block a4-heading mb-2 ${
+            style.titleAlignment === 'center' ? 'text-center' : 'text-left'
+          } ${style.titleRule ? 'pb-2 border-b' : ''}`}
+          style={{
+            borderColor: style.titleRule ? accent : undefined,
+          }}
+        >
+          <h1
+            className="font-bold tracking-tight"
+            style={{
+              fontSize: `${(style.fontSizePt * 1.62).toFixed(1)}pt`,
+              color: accent,
+              lineHeight: 1.25,
+            }}
+          >
+            {renderInlineNodes(parseInlineSegments(block.content), block.id)}
+          </h1>
+        </header>
+      );
+
+    case 'subtitle':
+      return (
+        <p
+          className={`a4-block mb-1.5 ${
+            style.titleAlignment === 'center' ? 'text-center' : 'text-left'
+          }`}
+          style={{ fontSize: `${(style.fontSizePt * 1.12).toFixed(1)}pt`, color: '#333333' }}
+        >
+          {renderInlineNodes(parseInlineSegments(block.content), block.id)}
+        </p>
+      );
+
+    case 'meta':
+      return (
+        <p
+          className={`a4-block mb-5 ${
+            style.titleAlignment === 'center' ? 'text-center' : 'text-left'
+          }`}
+          style={{ fontSize: `${(style.fontSizePt * 0.88).toFixed(1)}pt`, color: '#555555' }}
+        >
+          {renderInlineNodes(parseInlineSegments(block.content), block.id)}
+        </p>
+      );
+
+    case 'exercise': {
+      const headingText = block.title ? `${block.label} — ${block.title}` : block.label;
+      return (
+        <h2
+          className={`a4-block a4-heading mt-5 mb-2.5 font-bold ${
+            style.exerciseHeadingStyle === 'underline'
+              ? 'underline underline-offset-4 decoration-[1.2px]'
+              : style.exerciseHeadingStyle === 'rule-below'
+                ? 'border-b pb-1'
+                : style.exerciseHeadingStyle === 'boxed'
+                  ? 'inline-block border px-2.5 py-1'
+                  : ''
+          }`}
+          style={{
+            fontSize: `${(style.fontSizePt * 1.14).toFixed(1)}pt`,
+            color: accent,
+            borderColor: accent,
+          }}
+        >
+          {headingText}
+        </h2>
+      );
+    }
+
+    case 'heading': {
+      const mult = block.level === 1 ? 1.24 : block.level === 2 ? 1.1 : 1.02;
+      return (
+        <h3
+          className="a4-block a4-heading mt-4 mb-1.5 font-bold"
+          style={{ fontSize: `${(style.fontSizePt * mult).toFixed(1)}pt`, color: accent }}
+        >
+          {renderInlineNodes(parseInlineSegments(block.content), block.id)}
+        </h3>
+      );
+    }
+
+    case 'paragraph':
+      return (
+        <p className="a4-block mb-2.5">
+          {renderInlineNodes(parseInlineSegments(block.content), block.id)}
+        </p>
+      );
+
+    case 'question':
+      return (
+        <p className="a4-block mb-2">
+          <strong className="font-bold mr-1.5" style={{ color: accent }}>
+            {formatQuestionLabel(block.label, style)}
+          </strong>
+          {renderInlineNodes(parseInlineSegments(block.content), block.id)}
+        </p>
+      );
+
+    case 'subquestion':
+      return (
+        <p className="a4-block mb-1.5 pl-5">
+          <strong className="font-semibold mr-1.5">
+            {formatSubquestionLabel(block.label, style)}
+          </strong>
+          {renderInlineNodes(parseInlineSegments(block.content), block.id)}
+        </p>
+      );
+
+    case 'displayMath':
+      return (
+        <div
+          className={`a4-block my-3 flex items-center gap-3 ${
+            style.displayMathAlignment === 'left-indent'
+              ? 'justify-start pl-6'
+              : 'justify-center'
+          }`}
+        >
+          <div className={block.tag ? 'flex-1 min-w-0' : 'w-full min-w-0'}>
+            <MathSpan latex={block.latex} display={true} />
+          </div>
+          {block.tag && (
+            <span className="shrink-0 tabular-nums text-[#222222]">
+              ({block.tag})
+            </span>
+          )}
+        </div>
+      );
+
+    case 'callout':
+      return (
+        <div
+          className="a4-block my-3.5 border border-[#d2d2cd] bg-[#f7f7f5] px-4 py-2.5"
+        >
+          <strong className="font-bold mr-1.5" style={{ color: accent }}>
+            {block.label}.
+          </strong>
+          {renderInlineNodes(parseInlineSegments(block.content), block.id)}
+        </div>
+      );
+
+    case 'list': {
+      const ListTag = block.ordered ? 'ol' : 'ul';
+      return (
+        <ListTag
+          className={`a4-block mb-2.5 pl-6 space-y-1 ${
+            block.ordered ? 'list-decimal' : 'list-disc'
+          }`}
+        >
+          {block.items.map((item, idx) => (
+            <li key={`${block.id}_${idx}`}>
+              {renderInlineNodes(parseInlineSegments(item), `${block.id}_${idx}`)}
+            </li>
+          ))}
+        </ListTag>
+      );
+    }
+
+    case 'divider':
+      return <hr className="a4-block my-3 border-t border-[#c8c8c4]" />;
+
+    case 'pageBreak':
+      return null;
+  }
+}
+
+interface DocumentPreviewProps {
+  source: string;
+  styleProfile: StyleProfile;
+  onLoadDemo?: () => void;
+}
+
+export function DocumentPreview({
+  source,
+  styleProfile,
+  onLoadDemo,
+}: DocumentPreviewProps) {
+  const [zoom, setZoom] = useState(0.85);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const blocks = useMemo(() => parseDocumentSource(source), [source]);
+  const pages = useMemo(
+    () => paginateBlocks(blocks, styleProfile),
+    [blocks, styleProfile]
+  );
+
+  // Auto-fit zoom cleanly on narrow mobile/laptop viewports
+  useEffect(() => {
+    const updateFit = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const avail = el.clientWidth - 32;
+      const a4Px = 794; // 210mm at 96dpi
+      if (avail > 0 && avail < a4Px) {
+        setZoom(Math.max(0.4, Math.min(1, Number((avail / a4Px).toFixed(2)))));
+      } else {
+        setZoom(0.88);
+      }
+    };
+    updateFit();
+    window.addEventListener('resize', updateFit);
+    return () => window.removeEventListener('resize', updateFit);
+  }, []);
+
+  const isEmpty = source.trim().length === 0;
+
+  return (
+    <div className="flex h-full flex-col bg-[#e9e8e3] dark:bg-[#0d0e11]">
+      {/* Compact toolbar */}
+      <div className="no-print flex items-center justify-between gap-3 border-b border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-4 py-2 text-xs">
+        <div className="flex items-center gap-2 text-stone-600 dark:text-stone-400 truncate">
+          <span className="font-medium text-stone-900 dark:text-stone-100">
+            A4 Preview
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="tabular-nums">
+            {pages.length} {pages.length === 1 ? 'page' : 'pages'}
+          </span>
+          <span aria-hidden="true" className="hidden sm:inline">·</span>
+          <span className="hidden sm:inline">
+            {styleProfile.source === 'extracted' ? 'Custom style' : 'LaTeX default'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))}
+            aria-label="Zoom out preview"
+            className="inline-flex h-7 w-7 items-center justify-center rounded border border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-zinc-800"
+          >
+            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <span className="w-11 text-center tabular-nums text-stone-700 dark:text-stone-300">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))}
+            aria-label="Zoom in preview"
+            className="inline-flex h-7 w-7 items-center justify-center rounded border border-stone-200 dark:border-zinc-700 text-stone-600 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-zinc-800"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Preview canvas */}
+      <div
+        ref={containerRef}
+        className="thin-scroll flex-1 overflow-auto p-4 sm:p-6"
+      >
+        {isEmpty ? (
+          <div className="no-print mx-auto mt-16 max-w-sm text-center">
+            <FileText
+              className="mx-auto h-8 w-8 text-stone-400 dark:text-zinc-600"
+              aria-hidden="true"
+            />
+            <h2 className="mt-3 text-base font-semibold text-stone-800 dark:text-stone-200">
+              Your typeset A4 document will appear here
+            </h2>
+            <p className="mt-1.5 text-sm text-stone-500 dark:text-stone-400">
+              Upload printed math photos and click Convert, or load a sample French exercise sheet to explore the editor and exports.
+            </p>
+            {onLoadDemo && (
+              <button
+                type="button"
+                onClick={onLoadDemo}
+                className="mt-5 inline-flex h-9 items-center rounded-md border border-stone-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-4 text-sm font-medium text-stone-800 dark:text-stone-200 transition-colors hover:bg-stone-50 dark:hover:bg-zinc-800"
+              >
+                Load sample French sheet
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="print-only-container flex flex-col items-center gap-6">
+            {pages.map((page) => (
+              <div
+                key={page.pageNumber}
+                style={{
+                  width: `${Math.round(794 * zoom)}px`,
+                  height: `${Math.round(1123 * zoom)}px`,
+                }}
+                className="relative shrink-0 print:w-auto print:h-auto"
+              >
+                <article
+                  aria-label={`Typeset page ${page.pageNumber}`}
+                  className={`a4-paper ${
+                    styleProfile.fontFamily === 'sans' ? 'font-ui' : 'font-doc-serif'
+                  } relative origin-top-left`}
+                  style={{
+                    width: '794px',
+                    minHeight: '1123px',
+                    transform: `scale(${zoom})`,
+                    paddingTop: `${styleProfile.marginsMm.top}mm`,
+                    paddingRight: `${styleProfile.marginsMm.right}mm`,
+                    paddingBottom: `${styleProfile.marginsMm.bottom}mm`,
+                    paddingLeft: `${styleProfile.marginsMm.left}mm`,
+                    fontSize: `${styleProfile.fontSizePt}pt`,
+                    lineHeight: styleProfile.lineHeight,
+                  }}
+                >
+                  {styleProfile.showHeaderRule && (
+                    <div
+                      aria-hidden="true"
+                      className="mb-4 border-b border-[#c8c8c4]"
+                    />
+                  )}
+
+                  <div
+                    className={
+                      styleProfile.columns === 2
+                        ? 'columns-2 gap-6 [column-fill:balance]'
+                        : ''
+                    }
+                  >
+                    {page.blocks.map((block) => (
+                      <BlockRenderer
+                        key={block.id}
+                        block={block}
+                        style={styleProfile}
+                      />
+                    ))}
+                  </div>
+
+                  {styleProfile.showPageNumbers && (
+                    <footer
+                      className="absolute inset-x-0 bottom-5 text-center text-[9.5pt] text-[#555555] tabular-nums"
+                    >
+                      {page.pageNumber}
+                    </footer>
+                  )}
+                </article>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
