@@ -11,6 +11,7 @@ export type GeminiErrorCode =
   | 'PERMISSION_DENIED'
   | 'RATE_LIMIT'
   | 'MODEL_NOT_FOUND'
+  | 'SERVICE_UNAVAILABLE'
   | 'BAD_REQUEST'
   | 'NETWORK_ERROR'
   | 'PARSE_ERROR'
@@ -82,6 +83,21 @@ function mapGeminiError(err: unknown, httpStatus?: number): GeminiClientError {
       'MODEL_NOT_FOUND',
       'The selected model is not available for this API key. Click "Test key" in Settings to refresh the model list.',
       404
+    );
+  }
+
+  if (
+    httpStatus === 503 ||
+    httpStatus === 502 ||
+    httpStatus === 504 ||
+    upper.includes('UNAVAILABLE') ||
+    upper.includes('HIGH DEMAND') ||
+    upper.includes('OVERLOADED')
+  ) {
+    return new GeminiClientError(
+      'SERVICE_UNAVAILABLE',
+      'This Gemini model is temporarily overloaded (503 high demand). Please click Retry in a few seconds, or switch to another model in Settings.',
+      503
     );
   }
 
@@ -168,9 +184,37 @@ function stripJsonFence(raw: string): string {
     .trim();
 }
 
+function isTransientStatus(status: number): boolean {
+  return status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function fetchWithTransientRetry(
+  url: string,
+  init: RequestInit,
+  onRetry?: (attempt: number, maxAttempts: number, status: number) => void,
+  maxRetries = 2
+): Promise<Response> {
+  let attempt = 0;
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const res = await fetch(url, init);
+    if (!isTransientStatus(res.status) || attempt >= maxRetries) {
+      return res;
+    }
+    attempt += 1;
+    onRetry?.(attempt, maxRetries, res.status);
+    await waitMs(attempt === 1 ? 1500 : 3000);
+  }
+}
+
 /**
  * Calls the Gemini Interactions API directly from the browser (CORS-supported),
- * with automatic fallback to generateContent if a listed older model rejects /interactions.
+ * with automatic retry for transient 503/5xx spikes and fallback to generateContent
+ * if a listed older model rejects /interactions.
  */
 async function callGeminiStructuredJson(params: {
   apiKey: string;
@@ -180,6 +224,7 @@ async function callGeminiStructuredJson(params: {
   mediaBase64: string;
   mediaMimeType: string;
   schema: Record<string, unknown>;
+  onRetry?: (attempt: number, maxAttempts: number, status: number) => void;
 }): Promise<string> {
   const cleanKey = params.apiKey.trim();
   if (!cleanKey) {
@@ -211,14 +256,18 @@ async function callGeminiStructuredJson(params: {
   };
 
   try {
-    const res = await fetch(`${API_BASE}/interactions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': cleanKey,
+    const res = await fetchWithTransientRetry(
+      `${API_BASE}/interactions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cleanKey,
+        },
+        body: JSON.stringify(interactionsBody),
       },
-      body: JSON.stringify(interactionsBody),
-    });
+      params.onRetry
+    );
 
     if (res.ok) {
       const data = (await res.json()) as Record<string, unknown>;
@@ -267,7 +316,7 @@ async function callGeminiStructuredJson(params: {
 
   let genRes: Response;
   try {
-    genRes = await fetch(
+    genRes = await fetchWithTransientRetry(
       `${API_BASE}/models/${encodeURIComponent(params.model)}:generateContent`,
       {
         method: 'POST',
@@ -276,7 +325,8 @@ async function callGeminiStructuredJson(params: {
           'x-goog-api-key': cleanKey,
         },
         body: JSON.stringify(genBody),
-      }
+      },
+      params.onRetry
     );
   } catch (err) {
     throw mapGeminiError(err);
@@ -505,6 +555,7 @@ export async function transcribePageImageBrowser(params: {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   pageNumber: number;
   totalPages: number;
+  onRetry?: (attempt: number, maxAttempts: number, status: number) => void;
 }): Promise<{
   latex: string;
   warnings: Array<{ excerpt: string; note: string }>;
@@ -544,6 +595,7 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor
     prompt,
     mediaBase64: params.base64Data,
     mediaMimeType: params.mimeType,
+    onRetry: params.onRetry,
     schema: {
       type: 'object',
       properties: {

@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, X } from 'lucide-react';
 import type { TypoWarning } from '../core/documentModel';
 import { countIllegibleMarkers, validateLatexSyntax } from '../core/latexParser';
 
@@ -34,6 +34,8 @@ export function SourceEditorPanel({
   onClearDocument,
 }: SourceEditorPanelProps) {
   const [warningsOpen, setWarningsOpen] = useState(true);
+  const [locateNotice, setLocateNotice] = useState('');
+  const [copiedList, setCopiedList] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const syntaxIssues = useMemo(() => validateLatexSyntax(source), [source]);
@@ -60,10 +62,55 @@ export function SourceEditorPanel({
   const locateExcerpt = (excerpt: string) => {
     const el = textareaRef.current;
     if (!el) return;
-    const idx = source.toLowerCase().indexOf(excerpt.toLowerCase());
-    if (idx === -1) return;
+    const lowerSource = source.toLowerCase();
+    const lowerExcerpt = excerpt.toLowerCase();
+    let idx = lowerSource.indexOf(lowerExcerpt);
+    let matchLen = excerpt.length;
+
+    if (idx === -1) {
+      // Fallback: match collapsed whitespace in case a line break sits inside the excerpt
+      const escaped = excerpt
+        .trim()
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/\s+/g, '\\s+');
+      if (escaped) {
+        const match = new RegExp(escaped, 'i').exec(source);
+        if (match) {
+          idx = match.index;
+          matchLen = match[0].length;
+        }
+      }
+    }
+
+    if (idx === -1) {
+      setLocateNotice(`"${excerpt}" was not found in the current text (maybe already edited).`);
+      return;
+    }
+
+    const lineNumber = source.slice(0, idx).split('\n').length;
     el.focus();
-    el.setSelectionRange(idx, idx + excerpt.length);
+    el.setSelectionRange(idx, idx + matchLen);
+
+    // Scroll matched line comfortably into view
+    const computed = window.getComputedStyle(el);
+    const lineHeight = parseFloat(computed.lineHeight) || 21;
+    const approxTargetScroll = Math.max(0, (lineNumber - 3) * lineHeight);
+    el.scrollTop = approxTargetScroll;
+    setLocateNotice(`Highlighted on line ${lineNumber}.`);
+  };
+
+  const handleCopyWarnings = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const text = activeWarnings
+      .map((w) => `- "${w.excerpt}" (Page ${w.pageNumber}): ${w.note}`)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedList(true);
+      window.setTimeout(() => setCopiedList(false), 1800);
+    } catch {
+      setLocateNotice('Could not copy automatically. Select the warning text manually.');
+    }
   };
 
   return (
@@ -141,55 +188,93 @@ export function SourceEditorPanel({
 
       {/* Suspected typos warning panel (collapsible, kept untouched from transcription) */}
       {activeWarnings.length > 0 && (
-        <div className="mx-4 mt-2.5 rounded-md border border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30">
-          <button
-            type="button"
-            aria-expanded={warningsOpen}
-            onClick={() => setWarningsOpen((v) => !v)}
-            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200"
-          >
-            <span className="inline-flex items-center gap-1.5">
+        <div className="mx-4 mt-2.5 shrink-0 rounded-md border border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30">
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <button
+              type="button"
+              aria-expanded={warningsOpen}
+              onClick={() => setWarningsOpen((v) => !v)}
+              className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs font-semibold text-amber-900 dark:text-amber-200"
+            >
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Suspected typos kept as printed ({activeWarnings.length})</span>
-            </span>
-            <span className="text-[11px] font-medium underline underline-offset-2 opacity-80">
-              {warningsOpen ? 'Hide' : 'Show'}
-            </span>
-          </button>
+              <span className="truncate">
+                Suspected typos kept as printed ({activeWarnings.length})
+              </span>
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyWarnings}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-900/85 hover:bg-amber-200/50 dark:text-amber-200/90 dark:hover:bg-amber-900/50"
+                title="Copy typo warning list"
+              >
+                {copiedList ? (
+                  <>
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                    <span>Copy list</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                aria-expanded={warningsOpen}
+                onClick={() => setWarningsOpen((v) => !v)}
+                className="text-[11px] font-medium text-amber-900 dark:text-amber-200 underline underline-offset-2 opacity-80 hover:opacity-100"
+              >
+                {warningsOpen ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </div>
           {warningsOpen && (
-            <ul className="divide-y divide-amber-200/70 dark:divide-amber-900/50 border-t border-amber-200/70 dark:border-amber-900/50 px-3 pb-1 max-h-44 overflow-y-auto thin-scroll">
-              {activeWarnings.map((w) => (
-                <li key={w.id} className="flex items-start justify-between gap-2 py-1.5 text-xs">
-                  <div className="min-w-0">
+            <>
+              <ul className="divide-y divide-amber-200/70 dark:divide-amber-900/50 border-t border-amber-200/70 dark:border-amber-900/50 px-3 pb-1 max-h-52 overflow-y-auto thin-scroll">
+                {activeWarnings.map((w) => (
+                  <li key={w.id} className="flex items-start justify-between gap-2 py-2 text-xs">
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => locateExcerpt(w.excerpt)}
+                        title="Jump to this excerpt in the editor"
+                        className="font-code text-[11px] font-medium text-amber-950 dark:text-amber-100 underline underline-offset-2 hover:opacity-75 text-left break-words"
+                      >
+                        &ldquo;{w.excerpt}&rdquo;
+                      </button>
+                      <p className="mt-0.5 leading-snug text-amber-900/85 dark:text-amber-200/85">
+                        Page {w.pageNumber} · {w.note}
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => locateExcerpt(w.excerpt)}
-                      className="font-code text-[11px] font-medium text-amber-950 dark:text-amber-100 underline underline-offset-2 hover:opacity-75 text-left"
+                      onClick={() => onDismissWarning(w.id)}
+                      aria-label={`Dismiss warning for ${w.excerpt}`}
+                      title="Dismiss warning (keeps text unchanged)"
+                      className="shrink-0 rounded p-1 text-amber-800/80 hover:bg-amber-200/60 hover:text-amber-950 dark:text-amber-300/80 dark:hover:bg-amber-900/60 dark:hover:text-amber-100"
                     >
-                      &ldquo;{w.excerpt}&rdquo;
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
-                    <p className="mt-0.5 text-amber-900/80 dark:text-amber-200/80">
-                      Page {w.pageNumber} · {w.note}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onDismissWarning(w.id)}
-                    aria-label={`Dismiss warning for ${w.excerpt}`}
-                    title="Dismiss"
-                    className="shrink-0 rounded p-1 text-amber-800 hover:bg-amber-200/60 dark:text-amber-300 dark:hover:bg-amber-900/60"
-                  >
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/70 dark:border-amber-900/50 px-3 py-1.5 text-[11px] text-amber-900/75 dark:text-amber-200/75">
+                <span>Click a quote to jump to it. Text is never auto-changed.</span>
+                {locateNotice && (
+                  <span className="font-medium text-amber-950 dark:text-amber-100">
+                    {locateNotice}
+                  </span>
+                )}
+              </div>
+            </>
           )}
         </div>
       )}
 
       {/* Editable LaTeX-flavored source textarea */}
-      <div className="flex-1 min-h-[260px] p-4 flex flex-col">
+      <div className="flex-1 min-h-[220px] p-4 flex flex-col">
         <label htmlFor="latex-source-editor" className="sr-only">
           Editable text and LaTeX formulas
         </label>

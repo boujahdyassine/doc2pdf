@@ -67,6 +67,7 @@ export async function convertPhotoPage(params: {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
   pageNumber: number;
   totalPages: number;
+  onRetry?: (attempt: number, maxAttempts: number, status: number) => void;
 }): Promise<{
   latex: string;
   warnings: Array<{ excerpt: string; note: string }>;

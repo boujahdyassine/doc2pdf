@@ -276,6 +276,19 @@ export default function App() {
           mimeType: prepared.mimeType,
           pageNumber,
           totalPages,
+          onRetry: (attempt, maxAttempts, status) => {
+            setPages((prev) =>
+              prev.map((p) =>
+                p.id === page.id
+                  ? {
+                      ...p,
+                      progress: 60,
+                      progressLabel: `Model busy (${status}), retrying (${attempt}/${maxAttempts})...`,
+                    }
+                  : p
+              )
+            );
+          },
         });
 
         const pageWarnings: TypoWarning[] = result.warnings.map((w, idx) => ({
@@ -364,6 +377,51 @@ export default function App() {
     }
     setIsConverting(false);
   }, [runSinglePageConversion, settings.apiKey]);
+
+  const handleConvertPending = useCallback(async () => {
+    setGlobalError('');
+    if (!settings.apiKey.trim()) {
+      setGlobalError('Add and test your Google AI Studio (Gemini) API key in Settings before converting.');
+      setActiveTab('settings');
+      setMobileView('settings');
+      return;
+    }
+
+    const currentPages = pagesRef.current;
+    const pendingIndices = currentPages
+      .map((p, i) => (p.status === 'idle' || p.status === 'error' ? i : -1))
+      .filter((i) => i !== -1);
+
+    if (pendingIndices.length === 0) return;
+
+    setIsConverting(true);
+    setPages((prev) =>
+      prev.map((p) =>
+        p.status === 'idle' || p.status === 'error'
+          ? {
+              ...p,
+              status: 'queued',
+              progress: 10,
+              progressLabel: 'Waiting...',
+              errorMessage: undefined,
+            }
+          : p
+      )
+    );
+
+    const nextPages = [...currentPages];
+    for (const idx of pendingIndices) {
+      const updated = await runSinglePageConversion(
+        currentPages[idx],
+        idx + 1,
+        currentPages.length
+      );
+      nextPages[idx] = updated;
+    }
+
+    syncCombinedFromPages(nextPages);
+    setIsConverting(false);
+  }, [runSinglePageConversion, settings.apiKey, syncCombinedFromPages]);
 
   const handleRetryPage = useCallback(
     async (pageId: string) => {
@@ -514,6 +572,7 @@ export default function App() {
                   onRotatePage={handleRotatePage}
                   onRemovePage={handleRemovePage}
                   onConvertAll={handleConvertAll}
+                  onConvertPending={handleConvertPending}
                   onRetryPage={handleRetryPage}
                   onOpenSettings={() => handleSelectTab('settings')}
                   onLoadDemo={handleLoadDemo}

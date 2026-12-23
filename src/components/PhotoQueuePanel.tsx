@@ -25,6 +25,7 @@ interface PhotoQueuePanelProps {
   onRotatePage: (id: string, delta: -90 | 90) => void;
   onRemovePage: (id: string) => void;
   onConvertAll: () => void;
+  onConvertPending: () => void;
   onRetryPage: (id: string) => void;
   onOpenSettings: () => void;
   onLoadDemo: () => void;
@@ -44,6 +45,7 @@ export function PhotoQueuePanel({
   onRotatePage,
   onRemovePage,
   onConvertAll,
+  onConvertPending,
   onRetryPage,
   onOpenSettings,
   onLoadDemo,
@@ -64,6 +66,8 @@ export function PhotoQueuePanel({
 
   const completedCount = pages.filter((p) => p.status === 'done').length;
   const errorCount = pages.filter((p) => p.status === 'error').length;
+  const pendingCount = pages.filter((p) => p.status === 'idle' || p.status === 'error').length;
+  const hasPartialProgress = completedCount > 0 && pendingCount > 0;
 
   return (
     <div className="flex h-full flex-col">
@@ -347,16 +351,24 @@ export function PhotoQueuePanel({
           <button
             type="button"
             disabled={pages.length === 0 || isConverting}
-            onClick={onConvertAll}
+            onClick={hasPartialProgress ? onConvertPending : onConvertAll}
             className="flex-1 inline-flex h-10 items-center justify-center gap-2 rounded-md bg-[#283668] px-4 text-sm font-medium text-white transition-colors hover:bg-[#1d2850] disabled:cursor-not-allowed disabled:opacity-45 dark:bg-[#3b52a0] dark:hover:bg-[#4b63b8]"
           >
             {isConverting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
             <span>
               {isConverting
                 ? 'Converting pages...'
-                : pages.length > 1
-                  ? `Convert ${pages.length} photos`
-                  : 'Convert'}
+                : hasPartialProgress
+                  ? errorCount === pendingCount
+                    ? `Retry ${errorCount} failed`
+                    : `Convert ${pendingCount} remaining`
+                  : pages.length > 1
+                    ? completedCount === pages.length
+                      ? `Re-convert ${pages.length} photos`
+                      : `Convert ${pages.length} photos`
+                    : completedCount === 1
+                      ? 'Re-convert'
+                      : 'Convert'}
             </span>
           </button>
 
@@ -370,6 +382,18 @@ export function PhotoQueuePanel({
             </button>
           )}
         </div>
+        {hasPartialProgress && !isConverting && (
+          <div className="mt-2 flex items-center justify-between text-[11px] text-stone-500 dark:text-stone-400">
+            <span>Already-converted pages are kept.</span>
+            <button
+              type="button"
+              onClick={onConvertAll}
+              className="underline underline-offset-2 hover:text-stone-800 dark:hover:text-stone-200"
+            >
+              Re-convert all
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
