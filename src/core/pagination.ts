@@ -30,6 +30,10 @@ export function estimateBlockHeightMm(
       return 9999;
     case 'divider':
       return 6;
+    case 'headerBlock': {
+      const rows = Math.max(block.left.length, block.right.length, 1);
+      return rows * lineMm * 0.96 + 12 * fontScale;
+    }
     case 'title':
       return 14 * fontScale + Math.max(0, estimateWrappedLines(block.content) - 1) * lineMm * 1.4;
     case 'subtitle':
@@ -72,7 +76,13 @@ export function estimateBlockHeightMm(
 }
 
 function isHeadingBlock(block: DocumentBlock): boolean {
-  return block.type === 'exercise' || block.type === 'heading' || block.type === 'title' || block.type === 'subtitle';
+  return (
+    block.type === 'headerBlock' ||
+    block.type === 'exercise' ||
+    block.type === 'heading' ||
+    block.type === 'title' ||
+    block.type === 'subtitle'
+  );
 }
 
 /**

@@ -20,6 +20,7 @@ const MATH_SNIPPETS: Array<{ label: string; snippet: string; ariaLabel: string }
   { label: 'Sum', snippet: '\\sum_{n=1}^{+\\infty} u_n', ariaLabel: 'Insert sum' },
   { label: 'Display eq', snippet: '\n$$\n\n$$\n', ariaLabel: 'Insert centered equation block' },
   { label: 'Exercise', snippet: '\n\\exercice{Exercice 1}{Titre}\n', ariaLabel: 'Insert exercise heading' },
+  { label: 'Header', snippet: '\\header{Université \\\\ Faculté}{Année universitaire \\\\ Filière / Semestre}\n', ariaLabel: 'Insert two-column top header' },
   { label: '[illisible]', snippet: '[illisible]', ariaLabel: 'Insert illisible marker' },
 ];
 

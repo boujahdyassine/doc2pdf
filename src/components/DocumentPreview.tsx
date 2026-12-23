@@ -77,10 +77,37 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
     : '#141414';
 
   switch (block.type) {
+    case 'headerBlock':
+      return (
+        <div
+          className="a4-block mb-8 flex items-start justify-between gap-6"
+          style={{
+            fontSize: `${(style.fontSizePt * 0.94).toFixed(1)}pt`,
+            lineHeight: 1.32,
+            color: accent,
+          }}
+        >
+          <div className="max-w-[52%] text-center">
+            {block.left.map((line, idx) => (
+              <div key={`${block.id}_l_${idx}`}>
+                {renderInlineNodes(parseInlineSegments(line), `${block.id}_l_${idx}`)}
+              </div>
+            ))}
+          </div>
+          <div className="max-w-[48%] text-right ml-auto">
+            {block.right.map((line, idx) => (
+              <div key={`${block.id}_r_${idx}`}>
+                {renderInlineNodes(parseInlineSegments(line), `${block.id}_r_${idx}`)}
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+
     case 'title':
       return (
         <header
-          className={`a4-block a4-heading mb-2 ${
+          className={`a4-block a4-heading mb-4 ${
             style.titleAlignment === 'center' ? 'text-center' : 'text-left'
           } ${style.titleRule ? 'pb-2 border-b' : ''}`}
           style={{
@@ -90,7 +117,7 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
           <h1
             className="font-bold tracking-tight"
             style={{
-              fontSize: `${(style.fontSizePt * 1.62).toFixed(1)}pt`,
+              fontSize: `${(style.fontSizePt * 1.52).toFixed(1)}pt`,
               color: accent,
               lineHeight: 1.25,
             }}

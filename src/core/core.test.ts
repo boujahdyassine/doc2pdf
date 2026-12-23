@@ -81,3 +81,30 @@ test('filterAndRankImageModels filters out non-vision/deprecated models and avoi
   assert.equal(models[0].recommended, true);
   assert.ok(!/is free\b/i.test(models[0].tierNote));
 });
+
+test('two-column \\header and \\headerleft/\\headerright parse and export cleanly', () => {
+  const src = `\\header{Université Ibn Zohr \\\\ Faculté Polydisciplinaire-Taroudant}{Année universitaire 2025-2026 \\\\ Filière: GI / Semestre: 1}
+\\title{TD2: Algèbre II}`;
+  const blocks = parseDocumentSource(src);
+  assert.equal(blocks[0].type, 'headerBlock');
+  if (blocks[0].type === 'headerBlock') {
+    assert.deepEqual(blocks[0].left, ['Université Ibn Zohr', 'Faculté Polydisciplinaire-Taroudant']);
+    assert.deepEqual(blocks[0].right, ['Année universitaire 2025-2026', 'Filière: GI / Semestre: 1']);
+  }
+  assert.equal(blocks[1].type, 'title');
+
+  const pairedSrc = `\\headerleft{Université A \\\\ Faculté B}
+\\headerright{2025-2026}`;
+  const paired = parseDocumentSource(pairedSrc);
+  assert.equal(paired.length, 1);
+  assert.equal(paired[0].type, 'headerBlock');
+
+  const pages = paginateBlocks(blocks, DEFAULT_STYLE_PROFILE);
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].blocks.length, 2);
+
+  const tex = exportToLatex(src, DEFAULT_STYLE_PROFILE, 'TD2');
+  assert.ok(tex.includes('\\begin{tabular}[t]{@{}c@{}}Université Ibn Zohr \\\\ Faculté Polydisciplinaire-Taroudant\\end{tabular}'));
+  assert.ok(tex.includes('\\hfill\\begin{tabular}[t]{@{}r@{}}Année universitaire 2025-2026 \\\\ Filière: GI / Semestre: 1\\end{tabular}'));
+});
+

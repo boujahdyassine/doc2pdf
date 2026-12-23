@@ -396,10 +396,15 @@ export async function generatePdfBlobBrowser(params: {
 
   const estimateHeight = (block: DocumentBlock): number => {
     switch (block.type) {
+      case 'headerBlock': {
+        const fsHdr = style.fontSizePt * 0.94;
+        const rows = Math.max(block.left.length, block.right.length, 1);
+        return rows * fsHdr * 1.32 + 28;
+      }
       case 'title': {
-        const fsTitle = style.fontSizePt * 1.65;
+        const fsTitle = style.fontSizePt * 1.52;
         const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsTitle, accentHex, true);
-        return totalHeight(wrapTokens(toks, contentWidth, fsTitle, 1.25)) + (style.titleRule ? 14 : 8);
+        return totalHeight(wrapTokens(toks, contentWidth, fsTitle, 1.25)) + (style.titleRule ? 18 : 14);
       }
       case 'subtitle': {
         const fsSub = style.fontSizePt * 1.12;
@@ -474,7 +479,10 @@ export async function generatePdfBlobBrowser(params: {
 
     const selfH = estimateHeight(block);
     const nextAttach =
-      (block.type === 'exercise' || block.type === 'heading' || block.type === 'title') &&
+      (block.type === 'headerBlock' ||
+        block.type === 'exercise' ||
+        block.type === 'heading' ||
+        block.type === 'title') &&
       i + 1 < blocks.length &&
       blocks[i + 1].type !== 'pageBreak'
         ? Math.min(180, estimateHeight(blocks[i + 1]))
@@ -483,8 +491,35 @@ export async function generatePdfBlobBrowser(params: {
     ensureSpace(selfH + nextAttach);
 
     switch (block.type) {
+      case 'headerBlock': {
+        const fsHdr = style.fontSizePt * 0.94;
+        const lineH = fsHdr * 1.32;
+        const leftClean = block.left.map((l) => sanitizePdfText(l));
+        const rightClean = block.right.map((l) => sanitizePdfText(l));
+
+        doc.setFont(baseFont, 'normal');
+        doc.setFontSize(fsHdr);
+        doc.setTextColor(ar, ag, ab);
+
+        const maxLeftW = leftClean.reduce(
+          (max, l) => Math.max(max, measureTextWidth(doc, l, baseFont, 'normal', fsHdr)),
+          0
+        );
+        const leftCenterX = marginLeft + Math.min(contentWidth * 0.52, maxLeftW) / 2;
+
+        leftClean.forEach((lineText, idx) => {
+          doc.text(lineText, leftCenterX, y + fsHdr + idx * lineH, { align: 'center' });
+        });
+        rightClean.forEach((lineText, idx) => {
+          doc.text(lineText, A4_WIDTH_PT - marginRight, y + fsHdr + idx * lineH, { align: 'right' });
+        });
+
+        const rows = Math.max(leftClean.length, rightClean.length, 1);
+        y += rows * lineH + 24;
+        break;
+      }
       case 'title': {
-        const fsTitle = style.fontSizePt * 1.65;
+        const fsTitle = style.fontSizePt * 1.52;
         const toks = tokenizeInline(doc, parseInlineSegments(block.content), baseFont, fsTitle, accentHex, true);
         const lines = wrapTokens(toks, contentWidth, fsTitle, 1.25);
         y = await drawLines(
@@ -501,9 +536,9 @@ export async function generatePdfBlobBrowser(params: {
           doc.setDrawColor(ar, ag, ab);
           doc.setLineWidth(0.9);
           doc.line(marginLeft, y, A4_WIDTH_PT - marginRight, y);
-          y += 6;
+          y += 10;
         } else {
-          y += 4;
+          y += 10;
         }
         break;
       }

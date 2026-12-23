@@ -222,6 +222,62 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
+    // Two-column institutional header: \header{Left 1 \\ Left 2}{Right 1 \\ Right 2}
+    if (line.startsWith('\\header{')) {
+      flushParagraph();
+      const open1 = line.indexOf('{');
+      const close1 = findMatchingBrace(line, open1);
+      const leftRaw = close1 !== -1 ? line.slice(open1 + 1, close1).trim() : line.slice(open1 + 1).trim();
+      let rightRaw = '';
+      if (close1 !== -1) {
+        const afterFirst = line.slice(close1 + 1).trimStart();
+        if (afterFirst.startsWith('{')) {
+          const open2 = line.indexOf('{', close1 + 1);
+          const close2 = findMatchingBrace(line, open2);
+          rightRaw = close2 !== -1 ? line.slice(open2 + 1, close2).trim() : line.slice(open2 + 1).trim();
+        }
+      }
+      const splitLines = (raw: string): string[] =>
+        raw
+          .split(/\s*\\\\\s*|\n+/)
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0);
+      const left = splitLines(leftRaw);
+      const right = splitLines(rightRaw);
+      if (left.length > 0 || right.length > 0) {
+        blocks.push({ id: nextId('hdr'), type: 'headerBlock', left, right });
+      }
+      i += 1;
+      continue;
+    }
+
+    // Separate \headerleft{...} / \headerright{...} lines (merge consecutive pair into one headerBlock)
+    if (line.startsWith('\\headerleft{') || line.startsWith('\\headerright{')) {
+      flushParagraph();
+      const isLeft = line.startsWith('\\headerleft{');
+      const open = line.indexOf('{');
+      const close = findMatchingBrace(line, open);
+      const raw = close !== -1 ? line.slice(open + 1, close).trim() : line.slice(open + 1).trim();
+      const parts = raw
+        .split(/\s*\\\\\s*|\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.type === 'headerBlock' && ((isLeft && prev.left.length === 0) || (!isLeft && prev.right.length === 0))) {
+        if (isLeft) prev.left = parts;
+        else prev.right = parts;
+      } else {
+        blocks.push({
+          id: nextId('hdr'),
+          type: 'headerBlock',
+          left: isLeft ? parts : [],
+          right: isLeft ? [] : parts,
+        });
+      }
+      i += 1;
+      continue;
+    }
+
     // Title: \title{...} or # Title
     if (line.startsWith('\\title{')) {
       flushParagraph();

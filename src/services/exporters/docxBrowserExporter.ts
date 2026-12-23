@@ -8,8 +8,12 @@ import {
   PageNumber,
   Paragraph,
   type ParagraphChild,
+  Table,
+  TableCell,
+  TableRow,
   TextRun,
   UnderlineType,
+  WidthType,
 } from 'docx';
 import temml from 'temml';
 import { mml2omml } from 'mathml2omml';
@@ -138,10 +142,73 @@ export async function generateDocxBlobBrowser(params: {
   const accentHex = (style.accentColor || '#141414').replace('#', '').toUpperCase();
   const lineTwips = Math.round(style.lineHeight * 190);
 
-  const children: Paragraph[] = [];
+  const children: Array<Paragraph | Table> = [];
 
   for (const block of blocks) {
     switch (block.type) {
+      case 'headerBlock': {
+        const noBorder = {
+          style: BorderStyle.NONE,
+          size: 0,
+          color: 'FFFFFF',
+        };
+        const hdrSizeHalfPt = Math.max(16, Math.round(style.fontSizePt * 1.88));
+        children.push(
+          new Table({
+            width: { size: 100, type: WidthType.PERCENTAGE },
+            borders: {
+              top: noBorder,
+              bottom: noBorder,
+              left: noBorder,
+              right: noBorder,
+              insideHorizontal: noBorder,
+              insideVertical: noBorder,
+            },
+            rows: [
+              new TableRow({
+                children: [
+                  new TableCell({
+                    width: { size: 52, type: WidthType.PERCENTAGE },
+                    borders: { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder },
+                    children: (block.left.length > 0 ? block.left : ['']).map(
+                      (line) =>
+                        new Paragraph({
+                          alignment: AlignmentType.LEFT,
+                          spacing: { before: 0, after: 20 },
+                          children: buildInlineRuns(
+                            parseInlineSegments(line),
+                            fontName,
+                            hdrSizeHalfPt,
+                            accentHex
+                          ),
+                        })
+                    ),
+                  }),
+                  new TableCell({
+                    width: { size: 48, type: WidthType.PERCENTAGE },
+                    borders: { top: noBorder, bottom: noBorder, left: noBorder, right: noBorder },
+                    children: (block.right.length > 0 ? block.right : ['']).map(
+                      (line) =>
+                        new Paragraph({
+                          alignment: AlignmentType.RIGHT,
+                          spacing: { before: 0, after: 20 },
+                          children: buildInlineRuns(
+                            parseInlineSegments(line),
+                            fontName,
+                            hdrSizeHalfPt,
+                            accentHex
+                          ),
+                        })
+                    ),
+                  }),
+                ],
+              }),
+            ],
+          })
+        );
+        children.push(new Paragraph({ spacing: { before: 0, after: 220 } }));
+        break;
+      }
       case 'pageBreak': {
         children.push(new Paragraph({ pageBreakBefore: true }));
         break;

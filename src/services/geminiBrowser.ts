@@ -571,8 +571,9 @@ STRICT CONVERSION RULES (MANDATORY):
 5. Keep ALL suspected typos, missing accents, grammatical mistakes, or odd symbols EXACTLY as printed in the transcription. List each suspected typo in the "warnings" array with the short verbatim excerpt and a concise note explaining what looks suspicious.
 
 OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor & exporters render sharply):
-- Document title (only if printed on this page): \\title{...}
-- Small header metadata line (course/semester/sheet name, only if printed on this page): \\meta{...}
+- Two-column top institutional header (ONLY if printed in the top-left / top-right corners, e.g. university/faculty on the left and academic year/track/semester/date on the right): \\header{Left line 1 \\\\ Left line 2}{Right line 1 \\\\ Right line 2} — put this FIRST, before \\title{...}. Preserve each corner's exact lines separated by \\\\. Do NOT merge both corners into \\meta{...} or \\title{...}.
+- Document title (centered main sheet heading like "TD2: Algèbre II", only if printed on this page): \\title{...}
+- Single centered metadata line (ONLY if there is a single centered line instead of left/right corner blocks): \\meta{...}
 - Exercise heading: \\exercice{Exercice 1}{Optional title} (omit second braces if no title)
 - Other section heading: \\section*{...} or \\subsection*{...}
 - Numbered questions: start line with "1. ", "2. ", etc.

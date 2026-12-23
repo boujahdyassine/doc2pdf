@@ -118,6 +118,7 @@ export interface InlineSegment {
 }
 
 export type DocumentBlock =
+  | { id: string; type: 'headerBlock'; left: string[]; right: string[] }
   | { id: string; type: 'title'; content: string; subtitle?: string }
   | { id: string; type: 'subtitle'; content: string }
   | { id: string; type: 'meta'; content: string }

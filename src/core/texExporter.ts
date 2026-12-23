@@ -48,6 +48,13 @@ function renderExerciseTex(label: string, title: string | undefined, style: Styl
 
 function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
   switch (block.type) {
+    case 'headerBlock': {
+      const leftLines = block.left.map((l) => serializeInlineToTex(l)).join(' \\\\ ');
+      const rightLines = block.right.map((l) => serializeInlineToTex(l)).join(' \\\\ ');
+      const leftPart = leftLines ? `\\begin{tabular}[t]{@{}c@{}}${leftLines}\\end{tabular}` : '';
+      const rightPart = rightLines ? `\\begin{tabular}[t]{@{}r@{}}${rightLines}\\end{tabular}` : '';
+      return `\\noindent${leftPart}\\hfill${rightPart}\\par\\vspace{1.6em}`;
+    }
     case 'title': {
       const env = style.titleAlignment === 'center' ? 'center' : 'flushleft';
       const rule = style.titleRule ? '\n\\vspace{0.3em}\\noindent\\textcolor{accent}{\\rule{\\linewidth}{0.8pt}}\n' : '';
