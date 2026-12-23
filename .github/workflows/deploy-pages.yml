@@ -2,7 +2,7 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "master"]
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,11 @@ jobs:
         with:
           node-version: 22
 
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
@@ -47,3 +52,18 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Show live website link
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          {
+            echo "## FolioMath is live!"
+            echo ""
+            echo "Open your website: [$PAGE_URL]($PAGE_URL)"
+            echo ""
+            echo "To pin this link in the top-right **About** section of your repository:"
+            echo "1. Open your repository home page."
+            echo "2. Click the **gear icon** next to **About** (top right)."
+            echo "3. Check **Use your GitHub Pages website** and click **Save changes**."
+          } >> "$GITHUB_STEP_SUMMARY"

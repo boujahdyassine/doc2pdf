@@ -64,14 +64,19 @@ Click the GitHub export/sync button in AI Studio and connect it to the repositor
 4. Under **Build and deployment** → **Source**, change the dropdown from **Deploy from a branch** to **GitHub Actions**.
 5. That's it! This project already includes `.github/workflows/deploy-pages.yml`.
 
-### Step 5: Wait for the build and open your link
+### Step 5: Wait for the build and show the link at the top right
 1. Click the **Actions** tab at the top of your repository.
 2. You will see **"Deploy to GitHub Pages"** running (it takes about 1–2 minutes).
-3. When it shows a green checkmark, go back to **Settings → Pages** and click your live URL:
+3. When it shows a green checkmark, click the run to see your clickable website link:
    ```text
    https://YOURUSERNAME.github.io/foliomath/
    ```
-4. Open **Settings** inside FolioMath, paste your Google AI Studio API key, and click **Test key**.
+4. To display that clickable link in the **top-right "About" box** of your repository:
+   - Go back to your repository's main page (**Code** tab).
+   - Click the **gear icon** next to **About** on the right side.
+   - Check **"Use your GitHub Pages website"**.
+   - Click **Save changes**.
+5. Click that link, open **Settings** inside FolioMath, paste your Google AI Studio API key, and click **Test key**.
 
 *(Whenever you push new changes to `main` later, GitHub Actions automatically rebuilds and updates your site.)*
 
