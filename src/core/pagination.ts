@@ -31,7 +31,7 @@ export function estimateBlockHeightMm(
     case 'divider':
       return 4.5;
     case 'logo':
-      return 21 * fontScale;
+      return 27 * fontScale;
     case 'footerBlock':
       return 0;
     case 'headerBlock': {
@@ -68,7 +68,7 @@ export function estimateBlockHeightMm(
     }
     case 'figure':
       if (block.align === 'right' && block.assetId) return 10 * fontScale;
-      return (block.assetId ? 42 : 30) * fontScale;
+      return (block.assetId ? 56 : 30) * fontScale;
     case 'displayMath': {
       const explicitRows = (block.latex.match(/\\\\/g) || []).length + 1;
       const hasTallOps =
@@ -109,7 +109,8 @@ export function paginateBlocks(blocks: DocumentBlock[], style: StyleProfile): Pa
 
   const pageHeightMm = 297;
   const pageWidthMm = 210;
-  const footerReserveMm = style.showPageNumbers ? 9 : 0;
+  const hasCustomFooter = blocks.some((b) => b.type === 'footerBlock');
+  const footerReserveMm = style.showPageNumbers || hasCustomFooter ? 10 : 0;
   const usableHeightMm = Math.max(
     140,
     pageHeightMm - style.marginsMm.top - style.marginsMm.bottom - footerReserveMm

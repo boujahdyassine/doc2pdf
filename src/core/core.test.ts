@@ -258,3 +258,47 @@ test('imageCrop helpers safely validate URLs, boxes, and PNG headers', async () 
   assert.equal(normalizeBox([10, 10, 15, 15]), null); // too small
   assert.equal(normalizeBox([0, 0, 100]), null); // wrong length
 });
+
+test('combinePageSources separates multi-page photos with \\newpage so each logo stays on its own page', async () => {
+  const { combinePageSources } = await import('./latexParser');
+  const combined = combinePageSources([
+    {
+      id: 'p1',
+      fileName: 'TD1 Photo 1.jpeg',
+      mimeType: 'image/jpeg',
+      previewUrl: '',
+      dataUrl: '',
+      rotation: 0,
+      status: 'done',
+      progress: 100,
+      warnings: [],
+      illegibleCount: 0,
+      latex: '\\logo{p1_logo}\n\\exercice{Exercice 1}\nContenu 1\n\\footer{TD Mécanique}{1}',
+    },
+    {
+      id: 'p2',
+      fileName: 'TD1 Photo 2.jpeg',
+      mimeType: 'image/jpeg',
+      previewUrl: '',
+      dataUrl: '',
+      rotation: 0,
+      status: 'done',
+      progress: 100,
+      warnings: [],
+      illegibleCount: 0,
+      latex: '\\logo{p2_logo}\n\\exercice{Exercice 4}\nContenu 2\n\\footer{TD Mécanique}{2}',
+    },
+  ]);
+
+  assert.ok(combined.combinedSource.includes('\\newpage'));
+  const blocks = parseDocumentSource(combined.combinedSource);
+  const pages = paginateBlocks(blocks, DEFAULT_STYLE_PROFILE);
+  assert.equal(pages.length, 2);
+  assert.equal(pages[0].blocks[0].type, 'logo');
+  assert.equal(pages[1].blocks[0].type, 'logo');
+  if (pages[0].blocks[0].type === 'logo') assert.equal(pages[0].blocks[0].assetId, 'p1_logo');
+  if (pages[1].blocks[0].type === 'logo') assert.equal(pages[1].blocks[0].assetId, 'p2_logo');
+  assert.ok(pages[0].blocks.some((b) => b.type === 'footerBlock' && b.right === '1'));
+  assert.ok(pages[1].blocks.some((b) => b.type === 'footerBlock' && b.right === '2'));
+});
+

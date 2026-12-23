@@ -1189,7 +1189,7 @@ export function combinePageSources(pages: PageSource[]): {
   });
 
   return {
-    combinedSource: parts.join('\n\n'),
+    combinedSource: parts.join('\n\n\\newpage\n\n'),
     warnings,
   };
 }

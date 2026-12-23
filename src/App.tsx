@@ -84,8 +84,17 @@ export default function App() {
   useEffect(() => {
     const saved = documentRepo.loadWorkspace();
     if (saved) {
+      let restoredSource = saved.combinedSource;
+      // Fix previously saved multi-page sources where Page 2+ started with \logo/\header without \newpage
+      if (/% --- Page [2-9]\d*:/.test(restoredSource)) {
+        restoredSource = restoredSource.replace(
+          /(\S[^\n]*\n\n)(% --- Page [2-9]\d*:[^\n]*---\n\\(?:logo|header)\{)/g,
+          (match, before: string, marker: string) =>
+            /\\(?:newpage|pagebreak)\s*$/.test(before) ? match : `${before}\\newpage\n\n${marker}`
+        );
+      }
       setDocumentTitle(saved.documentTitle);
-      setCombinedSource(saved.combinedSource);
+      setCombinedSource(restoredSource);
       setWarnings(saved.warnings);
       setIsDemoLoaded(saved.isDemoLoaded);
     }

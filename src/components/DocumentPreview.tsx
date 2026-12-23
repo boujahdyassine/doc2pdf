@@ -437,6 +437,119 @@ interface DocumentPreviewProps {
   onLoadDemo?: () => void;
 }
 
+function ScaledA4Sheet({
+  pageNumber,
+  zoom,
+  styleProfile,
+  bodyBlocks,
+  pageFooter,
+  assets,
+}: {
+  pageNumber: number;
+  zoom: number;
+  styleProfile: StyleProfile;
+  bodyBlocks: DocumentBlock[];
+  pageFooter: DocumentBlock | undefined;
+  assets?: DocumentAssets;
+}) {
+  const articleRef = useRef<HTMLElement>(null);
+  const [naturalHeight, setNaturalHeight] = useState(1123);
+
+  useEffect(() => {
+    const el = articleRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = Math.max(1123, Math.ceil(el.scrollHeight));
+      setNaturalHeight(h);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [bodyBlocks, styleProfile, pageFooter, assets]);
+
+  const safeBottomMm = pageFooter
+    ? Math.max(styleProfile.marginsMm.bottom, 16)
+    : styleProfile.marginsMm.bottom;
+
+  return (
+    <div
+      style={{
+        width: `${Math.round(794 * zoom)}px`,
+        height: `${Math.round(naturalHeight * zoom)}px`,
+      }}
+      className="relative shrink-0 print:w-auto print:h-auto"
+    >
+      <article
+        ref={articleRef}
+        aria-label={`Typeset page ${pageNumber}`}
+        className={`a4-paper ${
+          styleProfile.fontFamily === 'sans' ? 'font-ui' : 'font-doc-serif'
+        } relative origin-top-left`}
+        style={{
+          width: '794px',
+          minHeight: '1123px',
+          transform: `scale(${zoom})`,
+          paddingTop: `${styleProfile.marginsMm.top}mm`,
+          paddingRight: `${styleProfile.marginsMm.right}mm`,
+          paddingBottom: `${safeBottomMm}mm`,
+          paddingLeft: `${styleProfile.marginsMm.left}mm`,
+          fontSize: `${styleProfile.fontSizePt}pt`,
+          lineHeight: styleProfile.lineHeight,
+        }}
+      >
+        {styleProfile.showHeaderRule && (
+          <div
+            aria-hidden="true"
+            className="mb-4 border-b border-[#c8c8c4]"
+          />
+        )}
+
+        <div
+          className={`after:content-[''] after:block after:clear-both ${
+            styleProfile.columns === 2
+              ? 'columns-2 gap-6 [column-fill:balance]'
+              : ''
+          }`}
+        >
+          {bodyBlocks.map((block) => (
+            <BlockRenderer
+              key={block.id}
+              block={block}
+              style={styleProfile}
+              assets={assets}
+            />
+          ))}
+        </div>
+
+        {pageFooter && pageFooter.type === 'footerBlock' ? (
+          <footer
+            className="absolute bottom-5 flex items-center justify-between gap-4 text-[9pt] text-[#222222]"
+            style={{
+              left: `${styleProfile.marginsMm.left}mm`,
+              right: `${styleProfile.marginsMm.right}mm`,
+            }}
+          >
+            <span className="text-left">
+              {renderInlineNodes(parseInlineSegments(pageFooter.left), `${pageFooter.id}_l`)}
+            </span>
+            <span className="text-right shrink-0 tabular-nums">
+              {renderInlineNodes(parseInlineSegments(pageFooter.right), `${pageFooter.id}_r`)}
+            </span>
+          </footer>
+        ) : styleProfile.showPageNumbers ? (
+          <footer
+            className="absolute inset-x-0 bottom-5 text-center text-[9.5pt] text-[#555555] tabular-nums"
+          >
+            {pageNumber}
+          </footer>
+        ) : null}
+      </article>
+    </div>
+  );
+}
+
 export function DocumentPreview({
   source,
   styleProfile,
@@ -545,81 +658,16 @@ export function DocumentPreview({
             {pages.map((page) => {
               const pageFooter = page.blocks.find((b) => b.type === 'footerBlock');
               const bodyBlocks = page.blocks.filter((b) => b.type !== 'footerBlock');
-
               return (
-                <div
+                <ScaledA4Sheet
                   key={page.pageNumber}
-                  style={{
-                    width: `${Math.round(794 * zoom)}px`,
-                    height: `${Math.round(1123 * zoom)}px`,
-                  }}
-                  className="relative shrink-0 print:w-auto print:h-auto"
-                >
-                  <article
-                    aria-label={`Typeset page ${page.pageNumber}`}
-                    className={`a4-paper ${
-                      styleProfile.fontFamily === 'sans' ? 'font-ui' : 'font-doc-serif'
-                    } relative origin-top-left`}
-                    style={{
-                      width: '794px',
-                      minHeight: '1123px',
-                      transform: `scale(${zoom})`,
-                      paddingTop: `${styleProfile.marginsMm.top}mm`,
-                      paddingRight: `${styleProfile.marginsMm.right}mm`,
-                      paddingBottom: `${styleProfile.marginsMm.bottom}mm`,
-                      paddingLeft: `${styleProfile.marginsMm.left}mm`,
-                      fontSize: `${styleProfile.fontSizePt}pt`,
-                      lineHeight: styleProfile.lineHeight,
-                    }}
-                  >
-                    {styleProfile.showHeaderRule && (
-                      <div
-                        aria-hidden="true"
-                        className="mb-4 border-b border-[#c8c8c4]"
-                      />
-                    )}
-
-                    <div
-                      className={`after:content-[''] after:block after:clear-both ${
-                        styleProfile.columns === 2
-                          ? 'columns-2 gap-6 [column-fill:balance]'
-                          : ''
-                      }`}
-                    >
-                      {bodyBlocks.map((block) => (
-                        <BlockRenderer
-                          key={block.id}
-                          block={block}
-                          style={styleProfile}
-                          assets={assets}
-                        />
-                      ))}
-                    </div>
-
-                    {pageFooter && pageFooter.type === 'footerBlock' ? (
-                      <footer
-                        className="absolute bottom-5 flex items-center justify-between gap-4 text-[9pt] text-[#222222]"
-                        style={{
-                          left: `${styleProfile.marginsMm.left}mm`,
-                          right: `${styleProfile.marginsMm.right}mm`,
-                        }}
-                      >
-                        <span className="text-left">
-                          {renderInlineNodes(parseInlineSegments(pageFooter.left), `${pageFooter.id}_l`)}
-                        </span>
-                        <span className="text-right shrink-0 tabular-nums">
-                          {renderInlineNodes(parseInlineSegments(pageFooter.right), `${pageFooter.id}_r`)}
-                        </span>
-                      </footer>
-                    ) : styleProfile.showPageNumbers ? (
-                      <footer
-                        className="absolute inset-x-0 bottom-5 text-center text-[9.5pt] text-[#555555] tabular-nums"
-                      >
-                        {page.pageNumber}
-                      </footer>
-                    ) : null}
-                  </article>
-                </div>
+                  pageNumber={page.pageNumber}
+                  zoom={zoom}
+                  styleProfile={styleProfile}
+                  bodyBlocks={bodyBlocks}
+                  pageFooter={pageFooter}
+                  assets={assets}
+                />
               );
             })}
           </div>
