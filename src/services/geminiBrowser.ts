@@ -568,7 +568,7 @@ STRICT CONVERSION RULES (MANDATORY):
 2. DO NOT translate, solve, complete, simplify, correct, summarize, or add ANY explanation or text.
 3. COMPLETELY IGNORE fingers, hands, desk/table background, shadows, folds, pen doodles not part of the printed exercise, and faint bleed-through text coming from the back of the sheet.
 4. Whenever any word, symbol, index, exponent, or formula is blurry, cut off, hidden by a finger, or genuinely unreadable, write exactly [illisible] in place of that part. NEVER guess or invent missing math.
-5. Keep ALL suspected typos, missing accents, grammatical mistakes, or odd symbols EXACTLY as printed in the transcription. List each suspected typo in the "warnings" array with the short verbatim excerpt and a concise note explaining what looks suspicious.
+5. Keep ALL suspected typos, missing accents, grammatical mistakes, or odd symbols EXACTLY as printed in the transcription. List each suspected typo in the "warnings" array with a SHORT CONTIGUOUS verbatim excerpt copied straight from "latex" (never join distant phrases with "...") and a concise note explaining what looks suspicious.
 
 OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor & exporters render sharply):
 - Two-column top institutional header (ONLY if printed in the top-left / top-right corners, e.g. university/faculty on the left and academic year/track/semester/date on the right): \\header{Left line 1 \\\\ Left line 2}{Right line 1 \\\\ Right line 2} — put this FIRST, before \\title{...}. Preserve each corner's exact lines separated by \\\\. Do NOT merge both corners into \\meta{...} or \\title{...}.
@@ -580,6 +580,18 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor
 - Sub-questions: start line with "(a) ", "(b) ", etc.
 - Inline mathematics: $...$
 - Display / centered equations: wrap on their own lines with $$ ... $$ (use \\begin{cases}...\\end{cases}, \\begin{pmatrix}...\\end{pmatrix}, \\begin{align*}...\\end{align*} inside $$ when appropriate; use \\mathrm{d}t, \\mathbb{R}, \\ge, \\le, \\sum, \\int, \\lim, \\dfrac / \\frac cleanly).
+- Tables (data tables, frequency tables, sign tables, variation tables): ALWAYS put each row on its own line inside \\begin{tabular}{colSpec} ... \\end{tabular}, matching the printed vertical lines (|) and horizontal lines (\\hline) accurately, with $...$ for math inside cells. Example:
+  \\begin{tabular}{l|ccccc}
+  \\hline
+  Temps (ms) & [0, 20[ & [20, 40[ & [40, 60[ & [60, 80[ & [80, 100[ \\\\
+  \\hline
+  Effectif $n_i$ & 8 & 20 & 28 & 16 & 8 \\\\
+  \\hline
+  \\end{tabular}
+- Graphs, histograms, curves, geometric figures, circuits, or diagrams: do NOT dump raw TikZ code. Write a clean placeholder block with the printed caption (if any) and a brief factual description of what is drawn (never invent missing values):
+  \\begin{figure}{Figure caption or label}
+  Brief factual description of the graph/diagram/axes/labels visible on the photo.
+  \\end{figure}
 - Remarks / definitions / theorems / hints boxed on the page: \\begin{remarque}{Remarque} ... \\end{remarque} (or definition, theoreme, proposition, indication, exemple).
 - Bullet lists: \\begin{itemize} \\item ... \\end{itemize}
 - Numbered lists: \\begin{enumerate} \\item ... \\end{enumerate}

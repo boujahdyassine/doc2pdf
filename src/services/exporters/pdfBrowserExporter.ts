@@ -462,6 +462,18 @@ export async function generatePdfBlobBrowser(params: {
         });
         return sum;
       }
+      case 'table': {
+        const fsTbl = style.fontSizePt * 0.94;
+        const rowH = fsTbl * 1.45 + 9;
+        const capH = block.caption ? fsTbl * 1.6 : 0;
+        return block.rows.length * rowH + capH + 18;
+      }
+      case 'figure': {
+        const fsFig = style.fontSizePt * 0.9;
+        const toks = tokenizeInline(doc, parseInlineSegments(block.description), baseFont, fsFig, '#444444');
+        const lines = wrapTokens(toks, contentWidth * 0.78, fsFig, 1.35);
+        return totalHeight(lines) + fsFig * 2.5 + 34;
+      }
       case 'divider':
         return 14;
       case 'pageBreak':
@@ -719,6 +731,143 @@ export async function generatePdfBlobBrowser(params: {
           y += 3;
         }
         y += 4;
+        break;
+      }
+      case 'table': {
+        const fsTbl = style.fontSizePt * 0.94;
+        const colCount = block.alignments.length || 1;
+        const padX = 7;
+        const padY = 4.5;
+
+        // Tokenize all cells and measure natural column widths
+        const cellTokens: PdfToken[][][] = block.rows.map((row) =>
+          row.map((cell) =>
+            tokenizeInline(doc, parseInlineSegments(cell), baseFont, fsTbl, accentHex)
+          )
+        );
+        const colWidths = Array.from({ length: colCount }, (_, cIdx) => {
+          let maxW = 28;
+          for (let rIdx = 0; rIdx < cellTokens.length; rIdx += 1) {
+            const toks = cellTokens[rIdx][cIdx] || [];
+            const sumW = toks.reduce((s, t) => s + t.width, 0) + padX * 2;
+            if (sumW > maxW) maxW = sumW;
+          }
+          return maxW;
+        });
+
+        const totalNaturalW = colWidths.reduce((s, w) => s + w, 0);
+        const scaleW = totalNaturalW > contentWidth ? contentWidth / totalNaturalW : 1;
+        const finalColWidths = colWidths.map((w) => w * scaleW);
+        const tableW = finalColWidths.reduce((s, w) => s + w, 0);
+        const tableX = marginLeft + Math.max(0, (contentWidth - tableW) / 2);
+
+        // Compute wrapped lines and row heights
+        const rowLayouts = cellTokens.map((rowToks) => {
+          const wrappedCells = rowToks.map((toks, cIdx) =>
+            wrapTokens(toks, Math.max(12, finalColWidths[cIdx] - padX * 2), fsTbl, 1.25)
+          );
+          const maxCellH = Math.max(
+            fsTbl * 1.2,
+            ...wrappedCells.map((lines) => totalHeight(lines))
+          );
+          return { wrappedCells, height: maxCellH + padY * 2 };
+        });
+
+        y += 6;
+        let rowY = y;
+
+        // Draw cells + text/math
+        doc.setDrawColor(ar, ag, ab);
+        doc.setLineWidth(0.65);
+
+        const colXs: number[] = [tableX];
+        for (let c = 0; c < colCount; c += 1) {
+          colXs.push(colXs[c] + finalColWidths[c]);
+        }
+
+        const rowYs: number[] = [rowY];
+        for (let rIdx = 0; rIdx < rowLayouts.length; rIdx += 1) {
+          const layout = rowLayouts[rIdx];
+          for (let cIdx = 0; cIdx < colCount; cIdx += 1) {
+            const lines = layout.wrappedCells[cIdx] || [];
+            const cellX = colXs[cIdx];
+            const cellW = finalColWidths[cIdx];
+            const align = block.alignments[cIdx] || 'c';
+            const contentH = totalHeight(lines);
+            const textStartY = rowY + (layout.height - contentH) / 2;
+
+            for (let li = 0; li < lines.length; li += 1) {
+              const singleLine = [lines[li]];
+              let drawX = cellX + padX;
+              if (align === 'c') {
+                drawX = cellX + Math.max(padX, (cellW - lines[li].width) / 2);
+              } else if (align === 'r') {
+                drawX = cellX + Math.max(padX, cellW - padX - lines[li].width);
+              }
+              await drawLines(doc, singleLine, drawX, textStartY + li * lines[li].lineHeight, fsTbl);
+            }
+          }
+          rowY += layout.height;
+          rowYs.push(rowY);
+        }
+
+        // Draw exact horizontal lines requested (\hline / \toprule / \midrule / \bottomrule)
+        doc.setDrawColor(ar, ag, ab);
+        doc.setLineWidth(0.65);
+        for (let rIdx = 0; rIdx < rowYs.length; rIdx += 1) {
+          if (block.horizontalBorders[rIdx]) {
+            doc.line(tableX, rowYs[rIdx], tableX + tableW, rowYs[rIdx]);
+          }
+        }
+
+        // Draw exact vertical lines requested (| in colSpec)
+        for (let cIdx = 0; cIdx < colXs.length; cIdx += 1) {
+          if (block.verticalBorders[cIdx]) {
+            doc.line(colXs[cIdx], rowYs[0], colXs[cIdx], rowYs[rowYs.length - 1]);
+          }
+        }
+
+        y = rowY + 8;
+
+        if (block.caption) {
+          const capToks = tokenizeInline(doc, parseInlineSegments(block.caption), baseFont, fsTbl * 0.92, '#444444');
+          const capLines = wrapTokens(capToks, contentWidth, fsTbl * 0.92, 1.25);
+          y = await drawLines(doc, capLines, marginLeft, y, fsTbl * 0.92, 'center', contentWidth);
+          y += 4;
+        }
+        y += 6;
+        break;
+      }
+      case 'figure': {
+        const fsFig = style.fontSizePt * 0.9;
+        const boxW = contentWidth * 0.86;
+        const boxX = marginLeft + (contentWidth - boxW) / 2;
+        const kindLabel =
+          block.kind === 'graph'
+            ? 'GRAPHIQUE'
+            : block.kind === 'diagram'
+              ? 'SCHÉMA'
+              : 'FIGURE';
+        const heading = sanitizePdfText(
+          block.caption ? `${kindLabel} — ${block.caption}` : `${kindLabel} (à insérer)`
+        );
+        const descToks = tokenizeInline(doc, parseInlineSegments(block.description), baseFont, fsFig, '#444444');
+        const descLines = wrapTokens(descToks, boxW - 28, fsFig, 1.35);
+        const boxH = totalHeight(descLines) + fsFig * 2.1 + 24;
+
+        y += 6;
+        doc.setFillColor(250, 250, 248);
+        doc.setDrawColor(138, 138, 134);
+        doc.setLineWidth(0.7);
+        doc.rect(boxX, y, boxW, boxH, 'FD');
+
+        doc.setFont(baseFont, 'bold');
+        doc.setFontSize(fsFig * 0.9);
+        doc.setTextColor(ar, ag, ab);
+        doc.text(heading, boxX + boxW / 2, y + 18, { align: 'center' });
+
+        await drawLines(doc, descLines, boxX + 14, y + 26, fsFig, 'center', boxW - 28);
+        y += boxH + 12;
         break;
       }
       case 'divider': {

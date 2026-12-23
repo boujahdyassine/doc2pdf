@@ -21,6 +21,11 @@ const MATH_SNIPPETS: Array<{ label: string; snippet: string; ariaLabel: string }
   { label: 'Display eq', snippet: '\n$$\n\n$$\n', ariaLabel: 'Insert centered equation block' },
   { label: 'Exercise', snippet: '\n\\exercice{Exercice 1}{Titre}\n', ariaLabel: 'Insert exercise heading' },
   { label: 'Header', snippet: '\\header{Université \\\\ Faculté}{Année universitaire \\\\ Filière / Semestre}\n', ariaLabel: 'Insert two-column top header' },
+  {
+    label: 'Table',
+    snippet: '\n\\begin{tabular}{l|ccc}\n\\hline\nLabel & A & B & C \\\\\n\\hline\nValeur & 1 & 2 & 3 \\\\\n\\hline\n\\end{tabular}\n',
+    ariaLabel: 'Insert LaTeX table',
+  },
   { label: '[illisible]', snippet: '[illisible]', ariaLabel: 'Insert illisible marker' },
 ];
 
@@ -79,6 +84,22 @@ export function SourceEditorPanel({
         if (match) {
           idx = match.index;
           matchLen = match[0].length;
+        }
+      }
+    }
+
+    if (idx === -1 && /(\.\.\.|…)/.test(excerpt)) {
+      // Fallback: Gemini occasionally joins two nearby phrases with an ellipsis
+      const parts = excerpt
+        .split(/\s*(?:\.\.\.|…)\s*/)
+        .map((p) => p.trim())
+        .filter((p) => p.length >= 3);
+      for (const part of parts) {
+        const hit = lowerSource.indexOf(part.toLowerCase());
+        if (hit !== -1) {
+          idx = hit;
+          matchLen = part.length;
+          break;
         }
       }
     }

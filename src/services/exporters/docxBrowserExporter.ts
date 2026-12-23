@@ -467,6 +467,120 @@ export async function generateDocxBlobBrowser(params: {
         });
         break;
       }
+      case 'table': {
+        const noBorder = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+        const thinBorder = { style: BorderStyle.SINGLE, size: 6, color: accentHex };
+        const colCount = block.alignments.length || 1;
+        const tblSizeHalfPt = Math.max(16, Math.round(style.fontSizePt * 1.88));
+        const pct = Math.floor(100 / colCount);
+
+        children.push(new Paragraph({ spacing: { before: 80, after: 40 } }));
+        children.push(
+          new Table({
+            width: { size: 96, type: WidthType.PERCENTAGE },
+            alignment: AlignmentType.CENTER,
+            rows: block.rows.map((row, rIdx) => {
+              const topB = block.horizontalBorders[rIdx] ? thinBorder : noBorder;
+              const bottomB = block.horizontalBorders[rIdx + 1] ? thinBorder : noBorder;
+              return new TableRow({
+                cantSplit: true,
+                children: row.map((cell, cIdx) => {
+                  const leftB = block.verticalBorders[cIdx] ? thinBorder : noBorder;
+                  const rightB = block.verticalBorders[cIdx + 1] ? thinBorder : noBorder;
+                  const align = block.alignments[cIdx] || 'c';
+                  return new TableCell({
+                    width: { size: pct, type: WidthType.PERCENTAGE },
+                    borders: {
+                      top: topB,
+                      bottom: bottomB,
+                      left: leftB,
+                      right: rightB,
+                    },
+                    margins: { top: 60, bottom: 60, left: 100, right: 100 },
+                    children: [
+                      new Paragraph({
+                        alignment:
+                          align === 'l'
+                            ? AlignmentType.LEFT
+                            : align === 'r'
+                              ? AlignmentType.RIGHT
+                              : AlignmentType.CENTER,
+                        spacing: { before: 0, after: 0 },
+                        children: buildInlineRuns(
+                          parseInlineSegments(cell),
+                          fontName,
+                          tblSizeHalfPt,
+                          accentHex
+                        ),
+                      }),
+                    ],
+                  });
+                }),
+              });
+            }),
+          })
+        );
+        if (block.caption) {
+          children.push(
+            new Paragraph({
+              alignment: AlignmentType.CENTER,
+              spacing: { before: 60, after: 120 },
+              children: buildInlineRuns(
+                parseInlineSegments(block.caption),
+                fontName,
+                Math.max(16, tblSizeHalfPt - 1),
+                '444444'
+              ),
+            })
+          );
+        } else {
+          children.push(new Paragraph({ spacing: { before: 0, after: 120 } }));
+        }
+        break;
+      }
+      case 'figure': {
+        const kindLabel =
+          block.kind === 'graph'
+            ? 'GRAPHIQUE'
+            : block.kind === 'diagram'
+              ? 'SCHÉMA'
+              : 'FIGURE';
+        const titleLine = block.caption
+          ? `${kindLabel} — ${block.caption}`
+          : `${kindLabel} (à insérer)`;
+        children.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            keepLines: true,
+            spacing: { before: 160, after: 160, line: lineTwips },
+            indent: { left: 260, right: 260 },
+            shading: { fill: 'FAFAF8' },
+            border: {
+              top: { style: BorderStyle.DASHED, size: 6, color: '8A8A86', space: 8 },
+              bottom: { style: BorderStyle.DASHED, size: 6, color: '8A8A86', space: 8 },
+              left: { style: BorderStyle.DASHED, size: 6, color: '8A8A86', space: 10 },
+              right: { style: BorderStyle.DASHED, size: 6, color: '8A8A86', space: 10 },
+            },
+            children: [
+              new TextRun({
+                text: `${titleLine}\n`,
+                font: fontName,
+                size: Math.max(16, sizeHalfPt - 2),
+                bold: true,
+                color: accentHex,
+              }),
+              new TextRun({
+                text: block.description,
+                font: fontName,
+                size: Math.max(16, sizeHalfPt - 2),
+                italics: true,
+                color: '444444',
+              }),
+            ],
+          })
+        );
+        break;
+      }
     }
   }
 

@@ -108,3 +108,67 @@ test('two-column \\header and \\headerleft/\\headerright parse and export cleanl
   assert.ok(tex.includes('\\hfill\\begin{tabular}[t]{@{}r@{}}Année universitaire 2025-2026 \\\\ Filière: GI / Semestre: 1\\end{tabular}'));
 });
 
+test('LaTeX tabular, Markdown tables, and figure/tikzpicture blocks parse and export cleanly', () => {
+  const src = `\\begin{tabular}{l|ccccc}
+\\hline
+Temps (ms) & [0, 20[ & [20, 40[ & [40, 60[ & [60, 80[ & [80, 100[ \\\\
+\\hline
+Effectif $n_i$ & 8 & 20 & 28 & 16 & 8 \\\\
+\\hline
+\\end{tabular}
+
+| Valeur | Effectif |
+| :--- | ---: |
+| 0 | 2 |
+| 1 | 5 |
+
+\\begin{figure}{Histogramme}
+Barres verticales des effectifs selon les classes.
+\\end{figure}
+
+\\begin{tikzpicture}
+\\draw (0,0) -- (1,1);
+\\end{tikzpicture}`;
+
+  const blocks = parseDocumentSource(src);
+  assert.equal(blocks.length, 4);
+
+  const t1 = blocks[0];
+  assert.equal(t1.type, 'table');
+  if (t1.type === 'table') {
+    assert.deepEqual(t1.alignments, ['l', 'c', 'c', 'c', 'c', 'c']);
+    assert.deepEqual(t1.verticalBorders, [false, true, false, false, false, false, false]);
+    assert.deepEqual(t1.horizontalBorders, [true, true, true]);
+    assert.equal(t1.rows.length, 2);
+    assert.equal(t1.rows[1][0], 'Effectif $n_i$');
+    assert.equal(t1.rows[1][5], '8');
+  }
+
+  const t2 = blocks[1];
+  assert.equal(t2.type, 'table');
+  if (t2.type === 'table') {
+    assert.deepEqual(t2.alignments, ['l', 'r']);
+    assert.equal(t2.rows.length, 3);
+  }
+
+  const f1 = blocks[2];
+  assert.equal(f1.type, 'figure');
+  if (f1.type === 'figure') {
+    assert.equal(f1.caption, 'Histogramme');
+    assert.ok(f1.description.includes('Barres verticales'));
+  }
+
+  const f2 = blocks[3];
+  assert.equal(f2.type, 'figure');
+  if (f2.type === 'figure') {
+    assert.equal(f2.kind, 'graph');
+    assert.ok(!f2.description.includes('\\draw'));
+  }
+
+  const tex = exportToLatex(src, DEFAULT_STYLE_PROFILE, 'Stats');
+  assert.ok(tex.includes('\\begin{tabular}{l|ccccc}'));
+  assert.ok(tex.includes('Effectif $n_i$ & 8 & 20 & 28 & 16 & 8 \\\\'));
+  assert.ok(tex.includes('Histogramme'));
+});
+
+

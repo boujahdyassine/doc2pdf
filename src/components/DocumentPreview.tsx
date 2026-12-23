@@ -263,6 +263,93 @@ function BlockRenderer({ block, style }: { block: DocumentBlock; style: StylePro
       );
     }
 
+    case 'table': {
+      return (
+        <div className="a4-block my-4 flex flex-col items-center">
+          <div className="max-w-full overflow-x-auto">
+            <table
+              className="border-collapse text-[0.96em]"
+              style={{ color: accent }}
+            >
+              <tbody>
+                {block.rows.map((row, rIdx) => {
+                  const borderTop = block.horizontalBorders[rIdx]
+                    ? `1px solid ${accent}`
+                    : 'none';
+                  const borderBottom = block.horizontalBorders[rIdx + 1]
+                    ? `1px solid ${accent}`
+                    : 'none';
+                  return (
+                    <tr key={`${block.id}_r_${rIdx}`}>
+                      {row.map((cell, cIdx) => {
+                        const align = block.alignments[cIdx] || 'c';
+                        const borderLeft = block.verticalBorders[cIdx]
+                          ? `1px solid ${accent}`
+                          : 'none';
+                        const borderRight = block.verticalBorders[cIdx + 1]
+                          ? `1px solid ${accent}`
+                          : 'none';
+                        return (
+                          <td
+                            key={`${block.id}_r_${rIdx}_c_${cIdx}`}
+                            className={`px-2.5 py-1.5 whitespace-nowrap ${
+                              align === 'l'
+                                ? 'text-left'
+                                : align === 'r'
+                                  ? 'text-right'
+                                  : 'text-center'
+                            }`}
+                            style={{
+                              borderTop,
+                              borderBottom,
+                              borderLeft,
+                              borderRight,
+                            }}
+                          >
+                            {renderInlineNodes(
+                              parseInlineSegments(cell),
+                              `${block.id}_${rIdx}_${cIdx}`
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {block.caption && (
+            <p className="mt-1.5 text-center italic text-[0.88em] text-[#444444]">
+              {renderInlineNodes(parseInlineSegments(block.caption), `${block.id}_cap`)}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    case 'figure': {
+      const badgeLabel =
+        block.kind === 'graph'
+          ? 'Graphique'
+          : block.kind === 'diagram'
+            ? 'Schéma'
+            : 'Figure';
+      return (
+        <figure className="a4-block my-4 mx-auto max-w-[88%] border border-dashed border-[#8a8a86] bg-[#fafaf8] px-5 py-4 text-center">
+          <p
+            className="text-[0.85em] font-semibold uppercase tracking-wide"
+            style={{ color: accent }}
+          >
+            {block.caption ? `${badgeLabel} — ${block.caption}` : `${badgeLabel} (à insérer)`}
+          </p>
+          <p className="mt-1.5 text-[0.9em] italic text-[#444444] leading-snug">
+            {renderInlineNodes(parseInlineSegments(block.description), `${block.id}_desc`)}
+          </p>
+        </figure>
+      );
+    }
+
     case 'divider':
       return <hr className="a4-block my-3 border-t border-[#c8c8c4]" />;
 

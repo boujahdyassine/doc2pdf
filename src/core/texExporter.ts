@@ -98,6 +98,34 @@ function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
       const items = block.items.map((it) => `  \\item ${serializeInlineToTex(it)}`).join('\n');
       return `\\begin{${env}}\n${items}\n\\end{${env}}`;
     }
+    case 'table': {
+      const colSpecParts: string[] = [];
+      for (let c = 0; c < block.alignments.length; c += 1) {
+        if (block.verticalBorders[c]) colSpecParts.push('|');
+        colSpecParts.push(block.alignments[c]);
+      }
+      if (block.verticalBorders[block.alignments.length]) colSpecParts.push('|');
+      const colSpec = colSpecParts.join('');
+
+      const bodyLines: string[] = [];
+      if (block.horizontalBorders[0]) bodyLines.push('\\hline');
+      block.rows.forEach((row, rIdx) => {
+        const serializedRow = row.map((cell) => serializeInlineToTex(cell)).join(' & ');
+        bodyLines.push(`${serializedRow} \\\\`);
+        if (block.horizontalBorders[rIdx + 1]) bodyLines.push('\\hline');
+      });
+
+      const tableTex = `\\begin{center}\n\\begin{tabular}{${colSpec}}\n${bodyLines.join('\n')}\n\\end{tabular}\n\\end{center}`;
+      if (block.caption) {
+        return `${tableTex}\n\\begin{center}{\\small\\emph{${serializeInlineToTex(block.caption)}}}\\end{center}`;
+      }
+      return tableTex;
+    }
+    case 'figure': {
+      const titleLabel = block.caption ? serializeInlineToTex(block.caption) : 'Figure';
+      const desc = serializeInlineToTex(block.description);
+      return `\\begin{center}\n\\fbox{\\parbox{0.86\\linewidth}{\\centering\\vspace{0.8em}\\textbf{${titleLabel}}\\\\[0.35em]{\\small\\emph{${desc}}}\\vspace{0.8em}}}\n\\end{center}`;
+    }
     case 'callout':
       return `\\begin{quote}\n\\noindent\\textbf{${serializeInlineToTex(block.label)}.}~${serializeInlineToTex(block.content)}\n\\end{quote}`;
     case 'divider':

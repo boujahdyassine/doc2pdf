@@ -1,4 +1,10 @@
-import type { DocumentBlock, InlineSegment, PageSource, TypoWarning } from './documentModel';
+import type {
+  DocumentBlock,
+  InlineSegment,
+  PageSource,
+  TableColAlign,
+  TypoWarning,
+} from './documentModel';
 
 let idCounter = 0;
 function nextId(prefix = 'blk'): string {
@@ -167,6 +173,236 @@ function extractTag(latex: string): { latex: string; tag?: string } {
 }
 
 /**
+ * Parses a LaTeX tabular column specification like "l|ccccc" or "|c|c|c|"
+ * into per-column alignments and boundary vertical border flags.
+ */
+function parseTabularColSpec(spec: string): {
+  alignments: TableColAlign[];
+  verticalBorders: boolean[];
+} {
+  const alignments: TableColAlign[] = [];
+  const verticalBorders: boolean[] = [false];
+  const cleaned = spec.replace(/p\{[^{}]*\}/g, 'l').replace(/m\{[^{}]*\}/g, 'l').replace(/b\{[^{}]*\}/g, 'l');
+
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (ch === '|') {
+      verticalBorders[verticalBorders.length - 1] = true;
+    } else if (ch === 'l' || ch === 'c' || ch === 'r') {
+      alignments.push(ch);
+      verticalBorders.push(false);
+    }
+  }
+
+  return { alignments, verticalBorders };
+}
+
+/**
+ * Splits a LaTeX table row by unescaped '&' outside braces and nested math/environments.
+ */
+function splitTableRowCells(row: string): string[] {
+  const cells: string[] = [];
+  let cur = '';
+  let braceDepth = 0;
+  let inMath = false;
+
+  for (let i = 0; i < row.length; i += 1) {
+    const ch = row[i];
+    if (ch === '\\' && i + 1 < row.length) {
+      cur += ch + row[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === '$') {
+      inMath = !inMath;
+      cur += ch;
+      continue;
+    }
+    if (ch === '{') braceDepth += 1;
+    else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
+
+    if (ch === '&' && braceDepth === 0 && !inMath) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+/**
+ * Parses a LaTeX \begin{tabular}{spec} ... \end{tabular} body into a table DocumentBlock.
+ */
+function parseLatexTabular(
+  colSpecRaw: string,
+  bodyRaw: string,
+  caption?: string
+): Extract<DocumentBlock, { type: 'table' }> | null {
+  const spec = parseTabularColSpec(colSpecRaw);
+  const rows: string[][] = [];
+  const horizontalBorders: boolean[] = [false];
+
+  // Tokenize by \\ (outside braces) while keeping rule tokens inline
+  const normalizedBody = bodyRaw
+    .replace(/\\(hline|toprule|midrule|bottomrule|hline\s*\\hline)\b/g, ' __HLINE__ ')
+    .replace(/\\cline\{[^{}]*\}/g, ' __HLINE__ ');
+
+  // Split into row chunks separated by \\ outside braces
+  const chunks: string[] = [];
+  let cur = '';
+  let braceDepth = 0;
+  for (let i = 0; i < normalizedBody.length; i += 1) {
+    const ch = normalizedBody[i];
+    if (ch === '{') braceDepth += 1;
+    else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
+
+    if (ch === '\\' && normalizedBody[i + 1] === '\\' && braceDepth === 0) {
+      chunks.push(cur);
+      cur = '';
+      i += 1;
+      // skip optional row spacing like [4pt]
+      if (normalizedBody[i + 1] === '[') {
+        const endBr = normalizedBody.indexOf(']', i + 1);
+        if (endBr !== -1) i = endBr;
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) chunks.push(cur);
+
+  for (const chunk of chunks) {
+    let working = chunk.trim();
+    if (!working) continue;
+
+    // Leading horizontal rules apply to the boundary before this row
+    while (working.startsWith('__HLINE__')) {
+      horizontalBorders[horizontalBorders.length - 1] = true;
+      working = working.slice('__HLINE__'.length).trim();
+    }
+
+    // Trailing horizontal rules (if no cells left, just mark boundary)
+    let hasTrailingRule = false;
+    while (working.endsWith('__HLINE__')) {
+      hasTrailingRule = true;
+      working = working.slice(0, -'__HLINE__'.length).trim();
+    }
+
+    // Remove stray inline __HLINE__ markers inside a cell chunk
+    working = working.replace(/__HLINE__/g, '').trim();
+
+    if (!working) {
+      if (hasTrailingRule) {
+        horizontalBorders[horizontalBorders.length - 1] = true;
+      }
+      continue;
+    }
+
+    const cells = splitTableRowCells(working).map((c) => c.trim());
+    rows.push(cells);
+    horizontalBorders.push(hasTrailingRule);
+  }
+
+  if (rows.length === 0) return null;
+
+  const colCount = Math.max(
+    spec.alignments.length,
+    ...rows.map((r) => r.length),
+    1
+  );
+
+  const alignments: TableColAlign[] = Array.from({ length: colCount }, (_, i) =>
+    spec.alignments[i] || 'c'
+  );
+  const verticalBorders: boolean[] = Array.from({ length: colCount + 1 }, (_, i) =>
+    spec.verticalBorders[i] || false
+  );
+  const normalizedRows = rows.map((r) =>
+    Array.from({ length: colCount }, (_, i) => r[i] ?? '')
+  );
+
+  // If no explicit \hline at all, default to clean booktabs top/header/bottom borders
+  const hasAnyRule = horizontalBorders.some(Boolean);
+  if (!hasAnyRule) {
+    horizontalBorders[0] = true;
+    if (normalizedRows.length >= 2) horizontalBorders[1] = true;
+    horizontalBorders[horizontalBorders.length - 1] = true;
+  }
+
+  return {
+    id: nextId('tbl'),
+    type: 'table',
+    alignments,
+    verticalBorders,
+    rows: normalizedRows,
+    horizontalBorders,
+    caption,
+  };
+}
+
+/**
+ * Parses Markdown pipe tables:
+ * | A | B |
+ * | :--- | :---: |
+ * | 1 | 2 |
+ */
+function parseMarkdownTable(tableLines: string[]): Extract<DocumentBlock, { type: 'table' }> | null {
+  const splitPipe = (line: string): string[] => {
+    const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+    return trimmed.split('|').map((c) => c.trim());
+  };
+  if (tableLines.length < 2) return null;
+
+  const isSeparator = (line: string): boolean => {
+    const cells = splitPipe(line);
+    return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+  };
+
+  let sepIdx = -1;
+  if (isSeparator(tableLines[1])) sepIdx = 1;
+
+  const headerHasOuterPipes = tableLines[0].trim().startsWith('|');
+  const alignmentsRaw: TableColAlign[] = [];
+  const dataLines: string[] = [];
+
+  if (sepIdx === 1) {
+    const sepCells = splitPipe(tableLines[1]);
+    for (const sc of sepCells) {
+      if (sc.startsWith(':') && sc.endsWith(':')) alignmentsRaw.push('c');
+      else if (sc.endsWith(':')) alignmentsRaw.push('r');
+      else alignmentsRaw.push('l');
+    }
+    dataLines.push(tableLines[0], ...tableLines.slice(2));
+  } else {
+    dataLines.push(...tableLines);
+  }
+
+  const rows = dataLines.map(splitPipe).filter((r) => r.some((c) => c.length > 0));
+  if (rows.length === 0) return null;
+
+  const colCount = Math.max(...rows.map((r) => r.length), alignmentsRaw.length, 1);
+  const alignments: TableColAlign[] = Array.from({ length: colCount }, (_, i) => alignmentsRaw[i] || 'c');
+  const normalizedRows = rows.map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ''));
+  const verticalBorders = Array.from({ length: colCount + 1 }, (_, i) =>
+    headerHasOuterPipes || (i > 0 && i < colCount)
+  );
+  const horizontalBorders = Array.from({ length: normalizedRows.length + 1 }, (_, i) =>
+    i === 0 || i === 1 || i === normalizedRows.length
+  );
+
+  return {
+    id: nextId('tbl'),
+    type: 'table',
+    alignments,
+    verticalBorders,
+    rows: normalizedRows,
+    horizontalBorders,
+  };
+}
+
+/**
  * Parses clean LaTeX-flavored document source into structured DocumentBlock[] AST.
  * Designed so users can edit text and math comfortably without boilerplate.
  */
@@ -235,6 +471,12 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
           const open2 = line.indexOf('{', close1 + 1);
           const close2 = findMatchingBrace(line, open2);
           rightRaw = close2 !== -1 ? line.slice(open2 + 1, close2).trim() : line.slice(open2 + 1).trim();
+        } else if (i + 1 < lines.length && lines[i + 1].trim().startsWith('{')) {
+          // Handle second argument placed on the next line
+          i += 1;
+          const nextLine = lines[i].trim();
+          const close2 = findMatchingBrace(nextLine, 0);
+          rightRaw = close2 !== -1 ? nextLine.slice(1, close2).trim() : nextLine.slice(1).trim();
         }
       }
       const splitLines = (raw: string): string[] =>
@@ -460,6 +702,150 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         blocks.push({ id: nextId('math'), type: 'displayMath', latex, tag });
       }
       continue;
+    }
+
+    // LaTeX tabular environment: \begin{tabular}{l|ccccc} ... \end{tabular}
+    if (/^\\begin\{tabular\*?\}/.test(line)) {
+      flushParagraph();
+      const endRegex = /\\end\{tabular\*?\}/;
+      const envLines: string[] = [line];
+      if (!endRegex.test(line)) {
+        i += 1;
+        while (i < lines.length) {
+          envLines.push(lines[i]);
+          if (endRegex.test(lines[i])) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+      } else {
+        i += 1;
+      }
+      const fullTabular = envLines.join('\n');
+      const startMatch = fullTabular.match(/^\\begin\{tabular\*?\}(?:\[[^\]]*\])?(?:\{[^{}]*\}(?=\s*\{))?\s*\{/);
+      let colSpec = '';
+      let bodyStart = 0;
+      if (startMatch) {
+        const openBrace = startMatch[0].length - 1;
+        const closeBrace = findMatchingBrace(fullTabular, openBrace);
+        if (closeBrace !== -1) {
+          colSpec = fullTabular.slice(openBrace + 1, closeBrace);
+          bodyStart = closeBrace + 1;
+        }
+      }
+      const endMatch = fullTabular.match(/\\end\{tabular\*?\}/);
+      const bodyEnd = endMatch && endMatch.index !== undefined ? endMatch.index : fullTabular.length;
+      const body = fullTabular.slice(bodyStart, bodyEnd);
+      const parsedTable = parseLatexTabular(colSpec, body);
+      if (parsedTable) {
+        blocks.push(parsedTable);
+      }
+      continue;
+    }
+
+    // Figure / graph / diagram placeholder: \begin{figure}{Caption} Description \end{figure}
+    // or \begin{tikzpicture} ... \end{tikzpicture}
+    if (/^\\begin\{(figure\*?|tikzpicture|graph|diagram)\}/i.test(line)) {
+      flushParagraph();
+      const envMatch = line.match(/^\\begin\{(figure\*?|tikzpicture|graph|diagram)\}/i)!;
+      const envName = envMatch[1];
+      const endToken = `\\end{${envName}}`;
+      const envLines: string[] = [line];
+      if (!line.includes(endToken)) {
+        i += 1;
+        while (i < lines.length) {
+          envLines.push(lines[i]);
+          if (lines[i].includes(endToken)) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+      } else {
+        i += 1;
+      }
+      const fullEnv = envLines.join('\n');
+      const isTikz = /^tikzpicture$/i.test(envName);
+
+      // Extract optional caption from \begin{figure}{Caption} or \caption{...}
+      let caption: string | undefined;
+      const headerArgMatch = fullEnv.match(/^\\begin\{(?:figure\*?|graph|diagram)\}(?:\[[^\]]*\])?\s*\{/i);
+      let bodyText = fullEnv;
+      if (headerArgMatch) {
+        const openIdx = headerArgMatch[0].length - 1;
+        const closeIdx = findMatchingBrace(fullEnv, openIdx);
+        if (closeIdx !== -1) {
+          caption = fullEnv.slice(openIdx + 1, closeIdx).trim() || undefined;
+          bodyText = fullEnv.slice(closeIdx + 1);
+        }
+      } else {
+        bodyText = fullEnv.replace(/^\\begin\{[^}]+\}(?:\[[^\]]*\])?/, '');
+      }
+      bodyText = bodyText.replace(endToken, '').trim();
+
+      const captionCmd = bodyText.match(/\\caption\{/);
+      if (captionCmd && captionCmd.index !== undefined) {
+        const openIdx = captionCmd.index + captionCmd[0].length - 1;
+        const closeIdx = findMatchingBrace(bodyText, openIdx);
+        if (closeIdx !== -1) {
+          caption = caption || bodyText.slice(openIdx + 1, closeIdx).trim();
+          bodyText = (bodyText.slice(0, captionCmd.index) + bodyText.slice(closeIdx + 1)).trim();
+        }
+      }
+
+      // If figure wraps a tabular table, render the real table instead of a placeholder!
+      if (/\\begin\{tabular\*?\}/.test(bodyText)) {
+        const innerMatch = bodyText.match(/\\begin\{tabular\*?\}(?:\[[^\]]*\])?\s*\{/);
+        if (innerMatch && innerMatch.index !== undefined) {
+          const openBrace = innerMatch.index + innerMatch[0].length - 1;
+          const closeBrace = findMatchingBrace(bodyText, openBrace);
+          const endTab = bodyText.match(/\\end\{tabular\*?\}/);
+          if (closeBrace !== -1 && endTab && endTab.index !== undefined) {
+            const colSpec = bodyText.slice(openBrace + 1, closeBrace);
+            const tabBody = bodyText.slice(closeBrace + 1, endTab.index);
+            const parsedTable = parseLatexTabular(colSpec, tabBody, caption);
+            if (parsedTable) {
+              blocks.push(parsedTable);
+              continue;
+            }
+          }
+        }
+      }
+
+      const description = isTikz
+        ? caption || 'Schéma / graphique TikZ présent sur la page originale (non rendu automatiquement).'
+        : bodyText.replace(/\s+/g, ' ').trim() || 'Figure / graphique présent sur la page originale.';
+
+      blocks.push({
+        id: nextId('fig'),
+        type: 'figure',
+        caption,
+        description,
+        kind: isTikz || /graph/i.test(envName) ? 'graph' : /diagram/i.test(envName) ? 'diagram' : 'figure',
+      });
+      continue;
+    }
+
+    // Markdown pipe table (at least 2 consecutive lines with |)
+    if (
+      line.includes('|') &&
+      i + 1 < lines.length &&
+      lines[i + 1].trim().includes('|')
+    ) {
+      const tableLines: string[] = [];
+      let j = i;
+      while (j < lines.length && lines[j].trim().includes('|')) {
+        tableLines.push(lines[j].trim());
+        j += 1;
+      }
+      const parsedMdTable = parseMarkdownTable(tableLines);
+      if (parsedMdTable) {
+        flushParagraph();
+        blocks.push(parsedMdTable);
+        i = j;
+        continue;
+      }
     }
 
     // Math environments: \begin{align*}, \begin{equation*}, \begin{gather*}, \begin{cases}

@@ -117,6 +117,8 @@ export interface InlineSegment {
   value: string;
 }
 
+export type TableColAlign = 'l' | 'c' | 'r';
+
 export type DocumentBlock =
   | { id: string; type: 'headerBlock'; left: string[]; right: string[] }
   | { id: string; type: 'title'; content: string; subtitle?: string }
@@ -128,6 +130,22 @@ export type DocumentBlock =
   | { id: string; type: 'subquestion'; label: string; content: string }
   | { id: string; type: 'paragraph'; content: string }
   | { id: string; type: 'displayMath'; latex: string; tag?: string }
+  | {
+      id: string;
+      type: 'table';
+      alignments: TableColAlign[];
+      verticalBorders: boolean[];
+      rows: string[][];
+      horizontalBorders: boolean[];
+      caption?: string;
+    }
+  | {
+      id: string;
+      type: 'figure';
+      caption?: string;
+      description: string;
+      kind?: 'figure' | 'graph' | 'diagram';
+    }
   | { id: string; type: 'list'; ordered: boolean; items: string[] }
   | { id: string; type: 'callout'; label: string; content: string }
   | { id: string; type: 'pageBreak' }

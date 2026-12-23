@@ -57,6 +57,13 @@ export function estimateBlockHeightMm(
         block.items.reduce((sum, item) => sum + estimateWrappedLines(item) * lineMm + 1.4, 0) +
         3.5
       );
+    case 'table': {
+      const rowH = Math.max(7.2, lineMm * 1.15);
+      const captionH = block.caption ? 6.5 : 0;
+      return block.rows.length * rowH + captionH + 8;
+    }
+    case 'figure':
+      return 34 * fontScale;
     case 'displayMath': {
       const explicitRows = (block.latex.match(/\\\\/g) || []).length + 1;
       const hasTallOps =
