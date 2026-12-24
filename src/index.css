@@ -145,6 +145,37 @@
   background-color: rgba(120, 120, 115, 0.48);
 }
 
+/* Interface text size scaling (never affects .a4-paper preview/export which uses pt/mm) */
+html.ui-size-sm {
+  font-size: 14.5px;
+}
+html.ui-size-md {
+  font-size: 16px;
+}
+html.ui-size-lg {
+  font-size: 17.5px;
+}
+
+.split-resizer {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+}
+.split-resizer::after {
+  content: '';
+  position: absolute;
+  inset: 0 -3px;
+  background: transparent;
+}
+.split-resizer:hover,
+.split-resizer[data-dragging='true'] {
+  background-color: #283668;
+}
+.dark .split-resizer:hover,
+.dark .split-resizer[data-dragging='true'] {
+  background-color: #8ea2ea;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

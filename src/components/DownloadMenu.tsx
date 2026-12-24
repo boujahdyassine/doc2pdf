@@ -9,6 +9,9 @@ interface DownloadMenuProps {
   source: string;
   styleProfile: StyleProfile;
   assets?: DocumentAssets;
+  applyStyleExample?: boolean;
+  autoFitOnePage?: boolean;
+  embedCrops?: boolean;
   onError: (msg: string) => void;
   onPrint: () => void;
 }
@@ -19,6 +22,9 @@ export function DownloadMenu({
   source,
   styleProfile,
   assets,
+  applyStyleExample = false,
+  autoFitOnePage = true,
+  embedCrops = true,
   onError,
   onPrint,
 }: DownloadMenuProps) {
@@ -56,6 +62,9 @@ export function DownloadMenu({
         style: styleProfile,
         title: documentTitle || 'FolioMath Document',
         assets,
+        applyStyleExample,
+        autoFitOnePage,
+        embedCrops,
       });
     } catch (err) {
       onError(err instanceof Error ? err.message : `Failed to download ${format.toUpperCase()}.`);

@@ -11,6 +11,9 @@ interface TopBarProps {
   source: string;
   styleProfile: StyleProfile;
   assets?: DocumentAssets;
+  applyStyleExample?: boolean;
+  autoFitOnePage?: boolean;
+  embedCrops?: boolean;
   warningsCount: number;
   photoCount: number;
   onDownloadError: (msg: string) => void;
@@ -25,6 +28,9 @@ export function TopBar({
   source,
   styleProfile,
   assets,
+  applyStyleExample = false,
+  autoFitOnePage = true,
+  embedCrops = true,
   warningsCount,
   photoCount,
   onDownloadError,
@@ -93,6 +99,9 @@ export function TopBar({
             source={source}
             styleProfile={styleProfile}
             assets={assets}
+            applyStyleExample={applyStyleExample}
+            autoFitOnePage={autoFitOnePage}
+            embedCrops={embedCrops}
             onError={onDownloadError}
             onPrint={onPrint}
           />

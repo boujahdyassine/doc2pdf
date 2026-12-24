@@ -3,6 +3,7 @@ import {
   DEFAULT_STYLE_PROFILE,
   type AppSettings,
   type SavedWorkspace,
+  type UiFontSize,
 } from '../../core/documentModel';
 import type { DocumentRepository, SettingsRepository } from './types';
 
@@ -27,6 +28,16 @@ function safeWriteJson(key: string, value: unknown): void {
   }
 }
 
+function clamp(n: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof n === 'number' && Number.isFinite(n) ? n : fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+function normalizeUiFontSize(val: unknown): UiFontSize {
+  if (val === 'sm' || val === 'md' || val === 'lg') return val;
+  return DEFAULT_SETTINGS.uiFontSize;
+}
+
 export class LocalStorageSettingsRepository implements SettingsRepository {
   loadSettings(): AppSettings {
     const stored = safeReadJson<Partial<AppSettings>>(SETTINGS_KEY);
@@ -36,6 +47,8 @@ export class LocalStorageSettingsRepository implements SettingsRepository {
       apiKey: typeof stored.apiKey === 'string' ? stored.apiKey : '',
       selectedModel: typeof stored.selectedModel === 'string' ? stored.selectedModel : '',
       theme: stored.theme === 'dark' ? 'dark' : 'light',
+      applyStyleExample:
+        typeof stored.applyStyleExample === 'boolean' ? stored.applyStyleExample : false,
       styleProfile:
         stored.styleProfile && typeof stored.styleProfile === 'object'
           ? {
@@ -57,12 +70,32 @@ export class LocalStorageSettingsRepository implements SettingsRepository {
           : undefined,
       styleExampleName:
         typeof stored.styleExampleName === 'string' ? stored.styleExampleName : undefined,
+      uiFontSize: normalizeUiFontSize(stored.uiFontSize),
+      editorFontSize: clamp(stored.editorFontSize, 11, 18, DEFAULT_SETTINGS.editorFontSize),
+      editorWordWrap:
+        typeof stored.editorWordWrap === 'boolean'
+          ? stored.editorWordWrap
+          : DEFAULT_SETTINGS.editorWordWrap,
+      defaultPreviewZoom: clamp(
+        stored.defaultPreviewZoom,
+        0.55,
+        1.3,
+        DEFAULT_SETTINGS.defaultPreviewZoom
+      ),
+      magnifierSize: clamp(stored.magnifierSize, 140, 320, DEFAULT_SETTINGS.magnifierSize),
+      magnifierZoom: clamp(stored.magnifierZoom, 1.5, 4.5, DEFAULT_SETTINGS.magnifierZoom),
+      exportEmbedCrops:
+        typeof stored.exportEmbedCrops === 'boolean'
+          ? stored.exportEmbedCrops
+          : DEFAULT_SETTINGS.exportEmbedCrops,
+      autoFitOnePage:
+        typeof stored.autoFitOnePage === 'boolean'
+          ? stored.autoFitOnePage
+          : DEFAULT_SETTINGS.autoFitOnePage,
     };
   }
 
   saveSettings(settings: AppSettings): void {
-    // If style example data URL is huge (e.g. > 2.5MB PDF), still save the extracted profile
-    // even if browser localStorage quota rejects the raw file payload.
     try {
       window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     } catch {
@@ -85,10 +118,23 @@ export class LocalStorageSettingsRepository implements SettingsRepository {
     const current = this.loadSettings();
     const updated: AppSettings = {
       ...current,
+      applyStyleExample: false,
       styleProfile: { ...DEFAULT_STYLE_PROFILE },
       styleExampleDataUrl: undefined,
       styleExampleMimeType: undefined,
       styleExampleName: undefined,
+    };
+    this.saveSettings(updated);
+    return updated;
+  }
+
+  resetPreferencesKeepApiKey(): AppSettings {
+    const current = this.loadSettings();
+    const updated: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      apiKey: current.apiKey,
+      selectedModel: current.selectedModel,
+      styleProfile: { ...DEFAULT_STYLE_PROFILE },
     };
     this.saveSettings(updated);
     return updated;

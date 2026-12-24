@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  Crop,
   Loader2,
   Plus,
   RefreshCw,
@@ -31,6 +32,7 @@ interface PhotoQueuePanelProps {
   onLoadDemo: () => void;
   onOpenEditor: () => void;
   onSelectForCompare: (id: string) => void;
+  onAdjustCrops?: (id: string) => void;
   uploadNotice: string;
 }
 
@@ -51,6 +53,7 @@ export function PhotoQueuePanel({
   onLoadDemo,
   onOpenEditor,
   onSelectForCompare,
+  onAdjustCrops,
   uploadNotice,
 }: PhotoQueuePanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -326,6 +329,19 @@ export function PhotoQueuePanel({
                       >
                         <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
+                      {onAdjustCrops && (
+                        <button
+                          type="button"
+                          onClick={() => onAdjustCrops(page.id)}
+                          disabled={isConverting}
+                          aria-label={`Adjust crops for page ${index + 1}`}
+                          title="Adjust logo & figure crops"
+                          className="inline-flex h-8 items-center gap-1 rounded border border-stone-200 dark:border-zinc-700 px-2 text-[11px] font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-zinc-800 disabled:opacity-35"
+                        >
+                          <Crop className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Crops</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onRemovePage(page.id)}

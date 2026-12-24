@@ -10,6 +10,7 @@ export interface SettingsRepository {
   saveSettings(settings: AppSettings): void;
   clearApiKey(): AppSettings;
   clearStyleExample(): AppSettings;
+  resetPreferencesKeepApiKey(): AppSettings;
 }
 
 export interface DocumentRepository {

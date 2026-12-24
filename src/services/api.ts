@@ -86,11 +86,20 @@ export async function downloadDocumentFile(params: {
   style: StyleProfile;
   title?: string;
   assets?: DocumentAssets;
+  applyStyleExample?: boolean;
+  autoFitOnePage?: boolean;
+  embedCrops?: boolean;
 }): Promise<void> {
   const filename = safeFileSlug(params.title, params.format);
+  const activeAssets = params.embedCrops === false ? undefined : params.assets;
 
   if (params.format === 'tex') {
-    const tex = exportToLatex(params.source, params.style, params.title);
+    const tex = exportToLatex(
+      params.source,
+      params.style,
+      params.title,
+      Boolean(params.applyStyleExample)
+    );
     const blob = new Blob([tex], { type: 'application/x-tex;charset=utf-8' });
     triggerBlobDownload(blob, filename);
     return;
@@ -101,7 +110,9 @@ export async function downloadDocumentFile(params: {
       source: params.source,
       style: params.style,
       title: params.title,
-      assets: params.assets,
+      assets: activeAssets,
+      applyStyleExample: params.applyStyleExample,
+      autoFitOnePage: params.autoFitOnePage,
     });
     triggerBlobDownload(blob, filename);
     return;
@@ -111,7 +122,9 @@ export async function downloadDocumentFile(params: {
     source: params.source,
     style: params.style,
     title: params.title,
-    assets: params.assets,
+    assets: activeAssets,
+    applyStyleExample: params.applyStyleExample,
+    autoFitOnePage: params.autoFitOnePage,
   });
   triggerBlobDownload(blob, filename);
 }

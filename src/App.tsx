@@ -6,9 +6,11 @@ import { SourceEditorPanel } from './components/SourceEditorPanel';
 import { DocumentPreview } from './components/DocumentPreview';
 import { CompareView } from './components/CompareView';
 import { SettingsPanel } from './components/SettingsPanel';
+import { CropAdjustModal } from './components/CropAdjustModal';
 import {
   DEFAULT_STYLE_PROFILE,
   type AppSettings,
+  type DetectedRegionItem,
   type DocumentAssets,
   type GeminiModelInfo,
   type PageSource,
@@ -66,6 +68,7 @@ export default function App() {
 
   const [pages, setPages] = useState<PageSource[]>([]);
   const [comparePageId, setComparePageId] = useState<string | null>(null);
+  const [cropModalPageId, setCropModalPageId] = useState<string | null>(null);
   const [isConverting, setIsConverting] = useState(false);
 
   const [documentTitle, setDocumentTitle] = useState<string>('');
@@ -74,18 +77,24 @@ export default function App() {
   const [assets, setAssets] = useState<DocumentAssets>(() => loadSavedAssets());
   const [isDemoLoaded, setIsDemoLoaded] = useState(false);
 
+  const [showPreview, setShowPreview] = useState(true);
+  const [splitWidthPx, setSplitWidthPx] = useState<number>(480);
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
+  const [autosaveStatus, setAutosaveStatus] = useState<'saved' | 'saving'>('saved');
+
   const [uploadNotice, setUploadNotice] = useState('');
   const [globalError, setGlobalError] = useState('');
 
   const pagesRef = useRef<PageSource[]>([]);
   pagesRef.current = pages;
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const didMountRef = useRef(false);
 
   // Restore saved workspace source & warnings on first mount
   useEffect(() => {
     const saved = documentRepo.loadWorkspace();
     if (saved) {
       let restoredSource = saved.combinedSource;
-      // Fix previously saved multi-page sources where Page 2+ started with \logo/\header without \newpage
       if (/% --- Page [2-9]\d*:/.test(restoredSource)) {
         restoredSource = restoredSource.replace(
           /(\S[^\n]*\n\n)(% --- Page [2-9]\d*:[^\n]*---\n\\(?:logo|header)\{)/g,
@@ -105,7 +114,7 @@ export default function App() {
     saveAssetsBestEffort(assets);
   }, [assets]);
 
-  // Sync Tailwind v4 .dark class on <html>
+  // Sync Tailwind v4 .dark class and UI font size class on <html>
   useEffect(() => {
     const root = document.documentElement;
     if (settings.theme === 'dark') {
@@ -113,23 +122,58 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
-  }, [settings.theme]);
+    root.classList.remove('ui-size-sm', 'ui-size-md', 'ui-size-lg');
+    root.classList.add(`ui-size-${settings.uiFontSize || 'md'}`);
+  }, [settings.theme, settings.uiFontSize]);
 
   // Persist settings via repository
   useEffect(() => {
     settingsRepo.saveSettings(settings);
   }, [settings]);
 
-  // Persist workspace via repository
+  // Persist workspace via repository with subtle visible autosave indicator
   useEffect(() => {
-    documentRepo.saveWorkspace({
-      documentTitle,
-      combinedSource,
-      warnings,
-      isDemoLoaded,
-      updatedAt: new Date().toISOString(),
-    });
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    setAutosaveStatus('saving');
+    const timer = window.setTimeout(() => {
+      documentRepo.saveWorkspace({
+        documentTitle,
+        combinedSource,
+        warnings,
+        isDemoLoaded,
+        updatedAt: new Date().toISOString(),
+      });
+      setAutosaveStatus('saved');
+    }, 280);
+    return () => window.clearTimeout(timer);
   }, [documentTitle, combinedSource, warnings, isDemoLoaded]);
+
+  // Resizable split pane drag handlers (desktop)
+  useEffect(() => {
+    if (!isResizingSplit) return;
+    const handleMove = (e: PointerEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const maxW = Math.max(360, rect.width - 360);
+      const nextW = Math.max(320, Math.min(maxW, Math.round(e.clientX - rect.left)));
+      setSplitWidthPx(nextW);
+    };
+    const handleUp = () => setIsResizingSplit(false);
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    return () => {
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+  }, [isResizingSplit]);
 
   // Refresh available models silently if a key was already saved in browser storage
   useEffect(() => {
@@ -179,6 +223,13 @@ export default function App() {
   const handleRemoveStyleExample = useCallback(() => {
     const cleared = settingsRepo.clearStyleExample();
     setSettings(cleared);
+  }, []);
+
+  const handleResetDefaults = useCallback(() => {
+    const reset = settingsRepo.resetPreferencesKeepApiKey();
+    setSettings(reset);
+    setSplitWidthPx(480);
+    setShowPreview(true);
   }, []);
 
   const handleAddFiles = useCallback(async (fileList: FileList | File[]) => {
@@ -277,15 +328,125 @@ export default function App() {
         if (comparePageId === id) {
           setComparePageId(next[0]?.id || null);
         }
+        if (cropModalPageId === id) {
+          setCropModalPageId(null);
+        }
         syncCombinedFromPages(next);
         return next;
       });
     },
-    [comparePageId, syncCombinedFromPages]
+    [comparePageId, cropModalPageId, syncCombinedFromPages]
+  );
+
+  const handleSaveCropRegion = useCallback(
+    (
+      pageId: string,
+      region: DetectedRegionItem,
+      croppedDataUrl: string,
+      isNew?: boolean
+    ) => {
+      setAssets((prev) => ({ ...prev, [region.assetId]: croppedDataUrl }));
+      setPages((prev) => {
+        const next = prev.map((p) => {
+          if (p.id !== pageId) return p;
+          const existing = p.detectedRegions || [];
+          const nextRegions = isNew || !existing.some((r) => r.id === region.id)
+            ? [...existing.filter((r) => r.id !== region.id), region]
+            : existing.map((r) => (r.id === region.id ? region : r));
+          const nextAssetIds = Array.from(new Set([...(p.assetIds || []), region.assetId]));
+          let nextLatex = p.latex || '';
+          if (region.kind === 'figure' && nextLatex) {
+            const escapedAsset = region.assetId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const figAlignRegex = new RegExp(
+              `\\\\begin\\{(figure\\*?|graph|diagram)\\}\\[${escapedAsset}(?:,[^\\]]*)?\\]`,
+              'gi'
+            );
+            nextLatex = nextLatex.replace(
+              figAlignRegex,
+              (_, envName: string) => `\\begin{${envName}}[${region.assetId},${region.align}]`
+            );
+          }
+          return {
+            ...p,
+            detectedRegions: nextRegions,
+            assetIds: nextAssetIds,
+            latex: nextLatex || p.latex,
+          };
+        });
+        syncCombinedFromPages(next);
+        return next;
+      });
+    },
+    [syncCombinedFromPages]
+  );
+
+  const handleDeleteCropRegion = useCallback(
+    (pageId: string, regionId: string) => {
+      setPages((prev) => {
+        const targetPage = prev.find((p) => p.id === pageId);
+        const removedRegion = targetPage?.detectedRegions?.find((r) => r.id === regionId);
+        if (removedRegion) {
+          setAssets((prevAssets) => {
+            const copy = { ...prevAssets };
+            delete copy[removedRegion.assetId];
+            return copy;
+          });
+        }
+        const next = prev.map((p) => {
+          if (p.id !== pageId) return p;
+          const nextRegions = (p.detectedRegions || []).filter((r) => r.id !== regionId);
+          const nextAssetIds = removedRegion
+            ? (p.assetIds || []).filter((id) => id !== removedRegion.assetId)
+            : p.assetIds;
+          let nextLatex = p.latex || '';
+          if (removedRegion && nextLatex) {
+            const escapedAsset = removedRegion.assetId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            nextLatex = nextLatex
+              .replace(new RegExp(`\\\\logo\\{${escapedAsset}\\}\\s*`, 'g'), '')
+              .replace(
+                new RegExp(
+                  `\\\\begin\\{(?:figure\\*?|graph|diagram)\\}\\[${escapedAsset}[^\\]]*\\][\\s\\S]*?\\\\end\\{(?:figure\\*?|graph|diagram)\\}\\s*`,
+                  'gi'
+                ),
+                ''
+              );
+          }
+          return {
+            ...p,
+            detectedRegions: nextRegions,
+            assetIds: nextAssetIds,
+            latex: nextLatex || p.latex,
+          };
+        });
+        syncCombinedFromPages(next);
+        return next;
+      });
+    },
+    [syncCombinedFromPages]
+  );
+
+  const handleAddLatexReference = useCallback(
+    (pageId: string, snippet: string) => {
+      setPages((prev) => {
+        const next = prev.map((p) => {
+          if (p.id !== pageId) return p;
+          const base = p.latex?.trim() ? `${p.latex.trim()}\n\n` : '';
+          return { ...p, latex: `${base}${snippet}` };
+        });
+        syncCombinedFromPages(next);
+        return next;
+      });
+    },
+    [syncCombinedFromPages]
   );
 
   const runSinglePageConversion = useCallback(
-    async (page: PageSource, pageNumber: number, totalPages: number): Promise<PageSource> => {
+    async (
+      page: PageSource,
+      pageNumber: number,
+      totalPages: number,
+      overwriteTitle = false
+    ): Promise<PageSource> => {
       const apiKey = settings.apiKey.trim();
       const model = settings.selectedModel || models[0]?.id || 'gemini-helium';
 
@@ -345,6 +506,7 @@ export default function App() {
         let pageLatex = result.latex;
         const croppedMap: DocumentAssets = {};
         const newAssetIds: string[] = [];
+        const detectedRegions: DetectedRegionItem[] = [];
 
         if (result.headerBanner?.box_2d || (result.figures && result.figures.length > 0)) {
           setPages((prev) =>
@@ -364,12 +526,20 @@ export default function App() {
           const logoCrop = await cropAndEnhanceRegion(
             prepared.dataUrl,
             result.headerBanner.box_2d,
-            { padPct: 0.02, maxEdge: 1200, enhance: true }
+            { padPct: 0.015, maxEdge: 1200, enhance: true }
           );
           if (logoCrop) {
             const logoAssetId = `${page.id}_logo`;
             croppedMap[logoAssetId] = logoCrop.dataUrl;
             newAssetIds.push(logoAssetId);
+            detectedRegions.push({
+              id: 'header',
+              assetId: logoAssetId,
+              box_2d: result.headerBanner.box_2d,
+              kind: 'header',
+              align: 'right',
+              enhance: true,
+            });
             if (/\\logo\{[^}]*\}/.test(pageLatex)) {
               pageLatex = pageLatex.replace(/\\logo\{[^}]*\}/, `\\logo{${logoAssetId}}`);
             } else {
@@ -386,7 +556,7 @@ export default function App() {
           for (let fi = 0; fi < detectedFigures.length; fi += 1) {
             const fig: (typeof detectedFigures)[number] = detectedFigures[fi];
             const figCrop = await cropAndEnhanceRegion(prepared.dataUrl, fig.box_2d, {
-              padPct: 0.022,
+              padPct: 0.012,
               maxEdge: 1000,
               enhance: true,
             });
@@ -395,6 +565,15 @@ export default function App() {
             const scopedId = `${page.id}_${rawId}`;
             croppedMap[scopedId] = figCrop.dataUrl;
             newAssetIds.push(scopedId);
+            detectedRegions.push({
+              id: rawId,
+              assetId: scopedId,
+              box_2d: fig.box_2d,
+              kind: 'figure',
+              align: fig.align || 'center',
+              caption: fig.caption,
+              enhance: true,
+            });
             const entry: { assetId: string; align: 'center' | 'right'; caption?: string } = {
               assetId: scopedId,
               align: fig.align || 'center',
@@ -473,6 +652,7 @@ export default function App() {
           warnings: pageWarnings,
           illegibleCount: countIllegibleMarkers(pageLatex),
           assetIds: newAssetIds,
+          detectedRegions,
           errorMessage: undefined,
           errorCode: undefined,
           convertedAt: new Date().toISOString(),
@@ -480,8 +660,12 @@ export default function App() {
 
         setPages((prev) => prev.map((p) => (p.id === page.id ? updated : p)));
 
-        if (result.detectedTitle && pageNumber === 1) {
-          setDocumentTitle((prev) => (prev.trim() ? prev : result.detectedTitle!));
+        if (pageNumber === 1) {
+          if (overwriteTitle) {
+            setDocumentTitle(result.detectedTitle || '');
+          } else if (result.detectedTitle) {
+            setDocumentTitle((prev) => (prev.trim() ? prev : result.detectedTitle!));
+          }
         }
 
         return updated;
@@ -514,6 +698,8 @@ export default function App() {
     const currentPages = pagesRef.current;
     if (currentPages.length === 0) return;
 
+    // Never borrow a stale title/filename from a previous document or demo
+    setDocumentTitle('');
     setIsConverting(true);
     setPages((prev) =>
       prev.map((p) => ({
@@ -530,7 +716,8 @@ export default function App() {
       const updated = await runSinglePageConversion(
         currentPages[i],
         i + 1,
-        currentPages.length
+        currentPages.length,
+        true
       );
       results.push(updated);
     }
@@ -580,7 +767,8 @@ export default function App() {
       const updated = await runSinglePageConversion(
         currentPages[idx],
         idx + 1,
-        currentPages.length
+        currentPages.length,
+        false
       );
       nextPages[idx] = updated;
     }
@@ -607,7 +795,8 @@ export default function App() {
       const updated = await runSinglePageConversion(
         currentPages[idx],
         idx + 1,
-        currentPages.length
+        currentPages.length,
+        false
       );
       const nextPages = currentPages.map((p) => (p.id === pageId ? updated : p));
       syncCombinedFromPages(nextPages);
@@ -653,11 +842,15 @@ export default function App() {
   const activeWarningsCount = warnings.filter((w) => !w.dismissed).length;
   const activeStyle = settings.styleProfile || DEFAULT_STYLE_PROFILE;
   const styleLabel =
-    activeStyle.source === 'extracted'
-      ? `Custom style (${settings.styleExampleName || 'saved'})`
-      : 'Default LaTeX style';
+    settings.applyStyleExample && activeStyle.source === 'extracted'
+      ? `Style override (${settings.styleExampleName || 'saved'})`
+      : 'Photo decides layout';
 
   const hasContent = combinedSource.trim().length > 0;
+  const cropModalPage = cropModalPageId
+    ? pages.find((p) => p.id === cropModalPageId) || null
+    : null;
+  const desktopShowsPreview = activeTab === 'photos' || showPreview;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#f5f5f2] dark:bg-[#111214] text-stone-900 dark:text-stone-100">
@@ -669,6 +862,9 @@ export default function App() {
         source={combinedSource}
         styleProfile={activeStyle}
         assets={assets}
+        applyStyleExample={settings.applyStyleExample}
+        autoFitOnePage={settings.autoFitOnePage}
+        embedCrops={settings.exportEmbedCrops}
         warningsCount={activeWarningsCount}
         photoCount={pages.length}
         onDownloadError={(msg) => setGlobalError(msg)}
@@ -702,6 +898,7 @@ export default function App() {
               onUpdateSettings={handleUpdateSettings}
               onDeleteKey={handleDeleteKey}
               onRemoveStyleExample={handleRemoveStyleExample}
+              onResetDefaults={handleResetDefaults}
             />
           </div>
         )}
@@ -713,21 +910,37 @@ export default function App() {
               selectedPageId={comparePageId}
               onSelectPageId={setComparePageId}
               onRotatePage={handleRotatePage}
+              onAdjustCrops={(id) => setCropModalPageId(id)}
               combinedSource={combinedSource}
               styleProfile={activeStyle}
               assets={assets}
+              defaultPreviewZoom={settings.defaultPreviewZoom}
+              applyStyleExample={settings.applyStyleExample}
+              autoFitOnePage={settings.autoFitOnePage}
+              magnifierSize={settings.magnifierSize}
+              magnifierZoom={settings.magnifierZoom}
               onLoadDemo={handleLoadDemo}
             />
           </div>
         )}
 
         {(activeTab === 'photos' || activeTab === 'editor') && (
-          <div className="grid h-full grid-cols-1 md:grid-cols-[minmax(360px,460px)_1fr]">
+          <div
+            ref={splitContainerRef}
+            className="flex h-full w-full min-h-0 flex-col md:flex-row"
+          >
             {/* Left workspace panel (Photos or Editor) */}
             <section
-              className={`min-h-0 border-r border-stone-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 ${
-                mobileView === 'preview' ? 'hidden md:block' : 'block'
-              }`}
+              style={
+                desktopShowsPreview
+                  ? { width: undefined, ['--split-w' as string]: `${splitWidthPx}px` }
+                  : undefined
+              }
+              className={`min-h-0 h-full bg-white dark:bg-zinc-950 border-r border-stone-200 dark:border-zinc-800 ${
+                desktopShowsPreview
+                  ? 'w-full md:w-[var(--split-w)] md:shrink-0'
+                  : 'w-full flex-1'
+              } ${mobileView === 'preview' ? 'hidden md:block' : 'block'}`}
             >
               {activeTab === 'photos' ? (
                 <PhotoQueuePanel
@@ -747,6 +960,7 @@ export default function App() {
                   onLoadDemo={handleLoadDemo}
                   onOpenEditor={() => handleSelectTab('editor')}
                   onSelectForCompare={handleSelectForCompare}
+                  onAdjustCrops={(id) => setCropModalPageId(id)}
                   uploadNotice={uploadNotice}
                 />
               ) : (
@@ -759,26 +973,66 @@ export default function App() {
                   onDismissWarning={handleDismissWarning}
                   isDemoLoaded={isDemoLoaded}
                   onClearDocument={handleClearDocument}
+                  editorFontSize={settings.editorFontSize}
+                  editorWordWrap={settings.editorWordWrap}
+                  showPreview={showPreview}
+                  onTogglePreview={() => setShowPreview((v) => !v)}
+                  autosaveStatus={autosaveStatus}
                 />
               )}
             </section>
 
+            {/* Draggable split divider (desktop only when preview is visible) */}
+            {desktopShowsPreview && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize workspace split panels"
+                data-dragging={isResizingSplit ? 'true' : 'false'}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  setIsResizingSplit(true);
+                }}
+                onDoubleClick={() => setSplitWidthPx(480)}
+                title="Drag to resize panels (double-click to reset)"
+                className="split-resizer no-print hidden md:block w-[4px] shrink-0 bg-stone-200/70 dark:bg-zinc-800 transition-colors"
+              />
+            )}
+
             {/* Right A4 preview (stays crisp white in dark mode and print mode!) */}
             <section
-              className={`min-h-0 ${
-                mobileView === 'preview' ? 'block' : 'hidden md:block'
+              className={`min-h-0 h-full min-w-0 flex-1 ${
+                mobileView === 'preview'
+                  ? 'block'
+                  : desktopShowsPreview
+                    ? 'hidden md:block'
+                    : 'hidden'
               }`}
             >
               <DocumentPreview
                 source={combinedSource}
                 styleProfile={activeStyle}
                 assets={assets}
+                defaultZoom={settings.defaultPreviewZoom}
+                applyStyleExample={settings.applyStyleExample}
+                autoFitOnePage={settings.autoFitOnePage}
                 onLoadDemo={handleLoadDemo}
               />
             </section>
           </div>
         )}
       </main>
+
+      {/* Manual Crop Adjuster Modal */}
+      {cropModalPage && (
+        <CropAdjustModal
+          page={cropModalPage}
+          onClose={() => setCropModalPageId(null)}
+          onSaveRegion={handleSaveCropRegion}
+          onDeleteRegion={handleDeleteCropRegion}
+          onAddLatexReference={handleAddLatexReference}
+        />
+      )}
 
       {/* Mobile bottom navigation bar (<= 15% viewport height) */}
       <nav

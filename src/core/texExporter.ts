@@ -34,41 +34,81 @@ function serializeInlineToTex(text: string): string {
 
 function renderExerciseTex(label: string, title: string | undefined, style: StyleProfile): string {
   const lbl = serializeInlineToTex(label);
-  const ttl = title ? ` \\emph{\\mdseries ${serializeInlineToTex(title)}}` : '';
+  const ttl = title ? ` ${serializeInlineToTex(title)}` : '';
   switch (style.exerciseHeadingStyle) {
     case 'underline':
-      return `\\vspace{0.85em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{\\underline{${lbl}}${ttl}}}\\\\[0.3em]`;
+      return `\\vspace{0.6em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{\\underline{${lbl}}${ttl}}}\\\\[0.25em]`;
     case 'boxed':
-      return `\\vspace{0.85em}\n\\noindent\\fcolorbox{accent}{white}{\\strut\\hspace{0.4em}{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\hspace{0.4em}}\\\\[0.3em]`;
+      return `\\vspace{0.6em}\n\\noindent\\fcolorbox{accent}{white}{\\strut\\hspace{0.4em}{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\hspace{0.4em}}\\\\[0.25em]`;
     case 'rule-below':
-      return `\\vspace{0.85em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\\\[-0.2em]\n\\textcolor{accent}{\\rule{\\linewidth}{0.6pt}}\\\\[0.3em]`;
+      return `\\vspace{0.6em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\\\[-0.2em]\n\\textcolor{accent}{\\rule{\\linewidth}{0.6pt}}\\\\[0.25em]`;
     case 'bold':
-      return `\\vspace{0.85em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\\\[0.3em]`;
+      return `\\vspace{0.6em}\n\\noindent{\\large\\bfseries\\textcolor{accent}{${lbl}}${ttl}}\\\\[0.25em]`;
   }
 }
 
-function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
+function renderBlockToTex(
+  block: DocumentBlock,
+  style: StyleProfile,
+  useStyleOverride = false
+): string {
   switch (block.type) {
+    case 'pageBorder':
+      return `% Page border (${block.style}) — rendered via fancybox/tikz in full LaTeX build`;
     case 'logo': {
       const safeId = block.assetId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      return `% En-tête / logo extrait depuis la photo originale\n\\begin{center}\n\\includegraphics[width=0.62\\linewidth]{assets/${safeId}.png}\n\\end{center}\\vspace{0.6em}`;
+      const alignEnv =
+        block.align === 'left' ? 'flushleft' : block.align === 'right' ? 'flushright' : 'center';
+      return `% En-tête / logo extrait depuis la photo originale\n\\begin{${alignEnv}}\n\\includegraphics[width=0.58\\linewidth]{assets/${safeId}.png}\n\\end{${alignEnv}}\\vspace{0.4em}`;
     }
     case 'footerBlock': {
       const left = serializeInlineToTex(block.left);
       const right = serializeInlineToTex(block.right);
-      return `\\vfill\n\\noindent ${left} \\hfill ${right}`;
+      const rule =
+        block.rule === 'double'
+          ? '\\hrule height 0.5pt\\vspace{1.2pt}\\hrule height 0.5pt\\vspace{0.3em}\n'
+          : block.rule === 'single'
+            ? '\\hrule height 0.5pt\\vspace{0.3em}\n'
+            : '';
+      return `\\vfill\n${rule}\\noindent ${left} \\hfill ${right}`;
     }
     case 'headerBlock': {
       const leftLines = block.left.map((l) => serializeInlineToTex(l)).join(' \\\\ ');
       const rightLines = block.right.map((l) => serializeInlineToTex(l)).join(' \\\\ ');
-      const leftPart = leftLines ? `\\begin{tabular}[t]{@{}c@{}}${leftLines}\\end{tabular}` : '';
-      const rightPart = rightLines ? `\\begin{tabular}[t]{@{}r@{}}${rightLines}\\end{tabular}` : '';
-      return `\\noindent${leftPart}\\hfill${rightPart}\\par\\vspace{1.6em}`;
+      const leftLogo = block.leftLogoAssetId
+        ? `\\includegraphics[width=0.38\\linewidth]{assets/${block.leftLogoAssetId.replace(/[^a-zA-Z0-9_-]/g, '_')}.png}`
+        : '';
+      const rightLogo = block.rightLogoAssetId
+        ? `\\includegraphics[width=0.38\\linewidth]{assets/${block.rightLogoAssetId.replace(/[^a-zA-Z0-9_-]/g, '_')}.png}`
+        : '';
+      let leftInner = leftLogo
+        ? leftLines
+          ? `${leftLogo}\\\\[2pt]${leftLines}`
+          : leftLogo
+        : leftLines
+          ? `\\begin{tabular}[t]{@{}l@{}}${leftLines}\\end{tabular}`
+          : '';
+      if (block.leftBox && block.leftBox !== 'none' && leftInner) {
+        leftInner = `\\fbox{${leftInner}}`;
+      }
+      let rightInner = rightLogo
+        ? rightLines
+          ? `${rightLogo}\\\\[2pt]${rightLines}`
+          : rightLogo
+        : rightLines
+          ? `\\begin{tabular}[t]{@{}r@{}}${rightLines}\\end{tabular}`
+          : '';
+      if (block.rightBox && block.rightBox !== 'none' && rightInner) {
+        rightInner = `\\fbox{${rightInner}}`;
+      }
+      return `\\noindent${leftInner}\\hfill${rightInner}\\par\\vspace{1.1em}`;
     }
     case 'title': {
       const env = style.titleAlignment === 'center' ? 'center' : 'flushleft';
-      const rule = style.titleRule ? '\n\\vspace{0.3em}\\noindent\\textcolor{accent}{\\rule{\\linewidth}{0.8pt}}\n' : '';
-      return `\\begin{${env}}\n{\\LARGE\\bfseries\\textcolor{accent}{${serializeInlineToTex(block.content)}}}\n\\end{${env}}${rule}`;
+      const rule = style.titleRule
+        ? '\n\\vspace{0.25em}\\noindent\\textcolor{accent}{\\rule{\\linewidth}{0.8pt}}\n'
+        : '';
+      return `\\begin{${env}}\n{\\Large ${serializeInlineToTex(block.content)}}\n\\end{${env}}${rule}`;
     }
     case 'subtitle': {
       const env = style.titleAlignment === 'center' ? 'center' : 'flushleft';
@@ -76,7 +116,7 @@ function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
     }
     case 'meta': {
       const env = style.titleAlignment === 'center' ? 'center' : 'flushleft';
-      return `\\begin{${env}}\n{\\small\\color{gray} ${serializeInlineToTex(block.content)}}\n\\end{${env}}`;
+      return `\\begin{${env}}\n{\\small ${serializeInlineToTex(block.content)}}\n\\end{${env}}`;
     }
     case 'exercise':
       return renderExerciseTex(block.label, block.title, style);
@@ -86,17 +126,48 @@ function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
       return `\\subsubsection*{${serializeInlineToTex(block.content)}}`;
     }
     case 'question': {
-      const label = escapeLatexText(formatQuestionLabel(block.label, style));
-      return `\\noindent\\textbf{${label}}~${serializeInlineToTex(block.content)}\\\\[0.35em]`;
+      const label = escapeLatexText(
+        formatQuestionLabel(block.label, style, block.rawPrefix, useStyleOverride)
+      );
+      return `\\noindent\\textbf{${label}}~${serializeInlineToTex(block.content)}\\\\[0.25em]`;
     }
     case 'subquestion': {
-      const label = escapeLatexText(formatSubquestionLabel(block.label, style));
-      return `\\noindent\\hspace*{1.4em}\\textbf{${label}}~${serializeInlineToTex(block.content)}\\\\[0.25em]`;
+      const label = escapeLatexText(
+        formatSubquestionLabel(block.label, style, block.rawPrefix, useStyleOverride)
+      );
+      return `\\noindent\\hspace*{1.2em}\\textbf{${label}}~${serializeInlineToTex(block.content)}\\\\[0.2em]`;
+    }
+    case 'checkboxItem':
+      return `\\noindent\\hspace*{0.8em}$\\square$~${serializeInlineToTex(block.content)}\\\\[0.15em]`;
+    case 'choiceGrid': {
+      const colSpec = 'l'.repeat(Math.max(1, block.cols));
+      const rows: string[] = [];
+      for (let i = 0; i < block.items.length; i += block.cols) {
+        const slice = block.items.slice(i, i + block.cols);
+        while (slice.length < block.cols) slice.push('');
+        rows.push(
+          slice
+            .map((it) => (it ? `${block.checkbox ? '$\\square$~' : ''}${serializeInlineToTex(it)}` : ''))
+            .join(' & ')
+        );
+      }
+      return `\\noindent\\hspace*{0.6em}\\begin{tabular}{@{}${colSpec}@{}}\n${rows.join(' \\\\\n')}\n\\end{tabular}\\\\[0.2em]`;
+    }
+    case 'dottedLines':
+      return Array.from({ length: block.count }, () => '\\noindent\\dotfill\\\\[0.45em]').join('\n');
+    case 'columns': {
+      const ruleSetup = block.rule ? '\\setlength{\\columnseprule}{0.5pt}\n' : '';
+      const colsBody = block.columns
+        .map((colBlocks) => colBlocks.map((b) => renderBlockToTex(b, style, useStyleOverride)).join('\n\n'))
+        .join('\n\\columnbreak\n');
+      return `${ruleSetup}\\begin{multicols}{${block.count}}\n${colsBody}\n\\end{multicols}`;
     }
     case 'paragraph':
       return `${serializeInlineToTex(block.content)}\n`;
     case 'displayMath': {
-      const hasEnv = /^\\begin\{(align\*?|equation\*?|gather\*?|multline\*?)\}/.test(block.latex.trim());
+      const hasEnv = /^\\begin\{(align\*?|equation\*?|gather\*?|multline\*?)\}/.test(
+        block.latex.trim()
+      );
       if (hasEnv) {
         return block.latex.trim();
       }
@@ -132,26 +203,31 @@ function renderBlockToTex(block: DocumentBlock, style: StyleProfile): string {
       return tableTex;
     }
     case 'figure': {
-      const titleLabel = block.caption ? serializeInlineToTex(block.caption) : 'Figure';
+      const titleLabel = block.caption ? serializeInlineToTex(block.caption) : '';
       const desc = serializeInlineToTex(block.description);
       if (block.assetId) {
         const safeId = block.assetId.replace(/[^a-zA-Z0-9_-]/g, '_');
-        const width = block.align === 'right' ? '0.38\\linewidth' : '0.58\\linewidth';
-        const capLine = block.caption ? `\n\\\\[0.35em]{\\small ${titleLabel}}` : '';
+        const width = block.align === 'right' ? '0.36\\linewidth' : '0.56\\linewidth';
+        const capLine = titleLabel ? `\n\\\\[0.3em]{\\small ${titleLabel}}` : '';
         return `% Figure extraite depuis la photo originale : ${desc}\n\\begin{center}\n\\includegraphics[width=${width}]{assets/${safeId}.png}${capLine}\n\\end{center}`;
       }
-      return `\\begin{center}\n\\fbox{\\parbox{0.86\\linewidth}{\\centering\\vspace{0.8em}\\textbf{${titleLabel}}\\\\[0.35em]{\\small\\emph{${desc}}}\\vspace{0.8em}}}\n\\end{center}`;
+      return `\\begin{center}\n\\fbox{\\parbox{0.86\\linewidth}{\\centering\\vspace{0.7em}${titleLabel ? `\\textbf{${titleLabel}}\\\\[0.3em]` : ''}{\\small\\emph{${desc}}}\\vspace{0.7em}}}\n\\end{center}`;
     }
     case 'callout':
       return `\\begin{quote}\n\\noindent\\textbf{${serializeInlineToTex(block.label)}.}~${serializeInlineToTex(block.content)}\n\\end{quote}`;
     case 'divider':
-      return '\\vspace{0.5em}\\noindent\\rule{\\linewidth}{0.4pt}\\vspace{0.5em}';
+      return '\\vspace{0.4em}\\noindent\\rule{\\linewidth}{0.4pt}\\vspace{0.4em}';
     case 'pageBreak':
       return '\\newpage';
   }
 }
 
-export function exportToLatex(source: string, style: StyleProfile, title?: string): string {
+export function exportToLatex(
+  source: string,
+  style: StyleProfile,
+  title?: string,
+  useStyleOverride = false
+): string {
   const blocks = parseDocumentSource(source);
   const accentHex = style.accentColor.replace('#', '').toUpperCase() || '141414';
   const fontSize = [10, 11, 12].reduce((prev, curr) =>
@@ -164,13 +240,22 @@ export function exportToLatex(source: string, style: StyleProfile, title?: strin
       : '\\usepackage{lmodern}';
 
   const pageStyle = style.showPageNumbers ? '\\pagestyle{plain}' : '\\pagestyle{empty}';
-  const columnsOpt = style.columns === 2 ? ',twocolumn' : '';
+  const columnsOpt = style.columns === 2 && useStyleOverride ? ',twocolumn' : '';
   const fleqnOpt = style.displayMathAlignment === 'left-indent' ? ',fleqn' : '';
 
   const needsGraphicx = blocks.some(
-    (b) => b.type === 'logo' || (b.type === 'figure' && Boolean(b.assetId))
+    (b) =>
+      b.type === 'logo' ||
+      (b.type === 'headerBlock' && Boolean(b.leftLogoAssetId || b.rightLogoAssetId)) ||
+      (b.type === 'figure' && Boolean(b.assetId))
   );
-  const graphicxPkg = needsGraphicx ? '\n\\usepackage{graphicx}' : '';
+  const needsMulticol = blocks.some((b) => b.type === 'columns');
+  const extraPkgs = [
+    needsGraphicx ? '\\usepackage{graphicx}' : '',
+    needsMulticol ? '\\usepackage{multicol}' : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const preamble = `\\documentclass[${fontSize}pt,a4paper${columnsOpt}${fleqnOpt}]{article}
 \\usepackage[utf8]{inputenc}
@@ -182,7 +267,7 @@ export function exportToLatex(source: string, style: StyleProfile, title?: strin
 \\usepackage{ulem}
 \\normalem
 \\usepackage{setspace}
-\\usepackage{enumitem}${graphicxPkg}
+\\usepackage{enumitem}${extraPkgs ? `\n${extraPkgs}` : ''}
 ${fontSetup}
 
 \\geometry{
@@ -198,14 +283,14 @@ ${fontSetup}
 
 \\setstretch{${(style.lineHeight / 1.2).toFixed(2)}}
 \\setlength{\\parindent}{0pt}
-\\setlength{\\parskip}{0.45em}
+\\setlength{\\parskip}{0.35em}
 ${pageStyle}
 
 % Exported by FolioMath${title ? ` — ${title.replace(/[\r\n]/g, ' ')}` : ''}
 \\begin{document}
 `;
 
-  const body = blocks.map((b) => renderBlockToTex(b, style)).join('\n\n');
+  const body = blocks.map((b) => renderBlockToTex(b, style, useStyleOverride)).join('\n\n');
 
   return `${preamble}\n${body}\n\n\\end{document}\n`;
 }

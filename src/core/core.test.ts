@@ -104,7 +104,7 @@ test('two-column \\header and \\headerleft/\\headerright parse and export cleanl
   assert.equal(pages[0].blocks.length, 2);
 
   const tex = exportToLatex(src, DEFAULT_STYLE_PROFILE, 'TD2');
-  assert.ok(tex.includes('\\begin{tabular}[t]{@{}c@{}}Université Ibn Zohr \\\\ Faculté Polydisciplinaire-Taroudant\\end{tabular}'));
+  assert.ok(tex.includes('\\begin{tabular}[t]{@{}l@{}}Université Ibn Zohr \\\\ Faculté Polydisciplinaire-Taroudant\\end{tabular}'));
   assert.ok(tex.includes('\\hfill\\begin{tabular}[t]{@{}r@{}}Année universitaire 2025-2026 \\\\ Filière: GI / Semestre: 1\\end{tabular}'));
 });
 
@@ -228,8 +228,8 @@ TD Mécanique du point matériel – GI & PC S1 – Dr. ETTAHIRI \\hfill 1
 
   const tex = exportToLatex(src, DEFAULT_STYLE_PROFILE, 'Mécanique');
   assert.ok(tex.includes('\\usepackage{graphicx}'));
-  assert.ok(tex.includes('\\includegraphics[width=0.62\\linewidth]{assets/page1_logo.png}'));
-  assert.ok(tex.includes('\\includegraphics[width=0.38\\linewidth]{assets/fig_1.png}'));
+  assert.ok(tex.includes('\\includegraphics[width=0.58\\linewidth]{assets/page1_logo.png}'));
+  assert.ok(tex.includes('\\includegraphics[width=0.36\\linewidth]{assets/fig_1.png}'));
   assert.ok(tex.includes('FIGURE 1 – Cardioïde'));
   assert.ok(tex.includes('\\noindent TD Mécanique du point matériel \\hfill 2'));
 });
@@ -301,4 +301,86 @@ test('combinePageSources separates multi-page photos with \\newpage so each logo
   assert.ok(pages[0].blocks.some((b) => b.type === 'footerBlock' && b.right === '1'));
   assert.ok(pages[1].blocks.some((b) => b.type === 'footerBlock' && b.right === '2'));
 });
+
+test('ampersands unescape cleanly in text while exporting escaped LaTeX', () => {
+  const segs = parseInlineSegments('Magnétostatique \\& Électrostatique, $a \\& b$');
+  assert.equal(segs[0].type, 'text');
+  assert.equal(segs[0].value, 'Magnétostatique & Électrostatique, ');
+  const tex = exportToLatex('Magnétostatique & Électrostatique', DEFAULT_STYLE_PROFILE, 'Physique');
+  assert.ok(tex.includes('Magnétostatique \\& Électrostatique'));
+});
+
+test('photo-first layout blocks parse accurately (pageBorder, header box+logo, columns, choices, dottedLines, double footer)', () => {
+  const src = `\\pageborder
+\\header[box=dashed]{Matière : Magnétostatique \\& Électrostatique \\\\ Prof : A. Hamine}{\\logo{header}}
+\\title{\\underline{\\textbf{Examen}}}
+\\subtitle{\\underline{\\textbf{\\textit{Magnétostatique \\& électrostatique}}}}
+\\begin{columns}[rule]{2}
+1. Question gauche
+\\begin{choices}[2]
+\\item \\square 0
+\\item \\square 6
+\\item \\square (-6)
+\\item \\square Autre réponse.
+\\end{choices}
+- \\square Option sans puce
+\\columnbreak
+6. Question droite
+\\end{columns}
+\\dottedlines{4}
+\\footer[double]{A.U : 2023-2024}{Page 1}`;
+
+  const blocks = parseDocumentSource(src);
+  assert.equal(blocks[0].type, 'pageBorder');
+  assert.equal(blocks[1].type, 'headerBlock');
+  if (blocks[1].type === 'headerBlock') {
+    assert.equal(blocks[1].leftBox, 'dashed');
+    assert.equal(blocks[1].rightLogoAssetId, 'header');
+    const hdrSegs = parseInlineSegments(blocks[1].left[0]);
+    assert.equal(hdrSegs.map((s) => s.value).join(''), 'Matière : Magnétostatique & Électrostatique');
+  }
+  assert.equal(blocks[2].type, 'title');
+  assert.equal(blocks[3].type, 'subtitle');
+
+  const colsBlock = blocks.find((b) => b.type === 'columns');
+  assert.ok(colsBlock && colsBlock.type === 'columns');
+  if (colsBlock && colsBlock.type === 'columns') {
+    assert.equal(colsBlock.count, 2);
+    assert.equal(colsBlock.rule, true);
+    assert.equal(colsBlock.columns.length, 2);
+    const q1 = colsBlock.columns[0][0];
+    assert.equal(q1.type, 'question');
+    if (q1.type === 'question') assert.equal(q1.rawPrefix, '1.');
+    const cg = colsBlock.columns[0].find((b) => b.type === 'choiceGrid');
+    assert.ok(cg && cg.type === 'choiceGrid' && cg.cols === 2 && cg.checkbox === true && cg.items.length === 4);
+    const cb = colsBlock.columns[0].find((b) => b.type === 'checkboxItem');
+    assert.ok(cb && cb.type === 'checkboxItem' && cb.content === 'Option sans puce');
+  }
+
+  const dots = blocks.find((b) => b.type === 'dottedLines');
+  assert.ok(dots && dots.type === 'dottedLines' && dots.count === 4);
+
+  const footer = blocks.find((b) => b.type === 'footerBlock');
+  assert.ok(footer && footer.type === 'footerBlock' && footer.rule === 'double');
+  if (footer && footer.type === 'footerBlock') {
+    assert.equal(footer.left, 'A.U : 2023-2024');
+    assert.equal(footer.right, 'Page 1');
+  }
+});
+
+test('autoFitOnePage keeps a dense explicit photo page on one A4 page with fitScale <= 1', () => {
+  const lines = Array.from({ length: 45 }, (_, i) => `${i + 1}. Question numéro ${i + 1} sur les espaces vectoriels.`).join('\n');
+  const blocks = parseDocumentSource(lines);
+  const pages = paginateBlocks(blocks, DEFAULT_STYLE_PROFILE, true);
+  assert.equal(pages.length, 1);
+  assert.ok(pages[0].fitScale !== undefined && pages[0].fitScale <= 1 && pages[0].fitScale >= 0.72);
+});
+
+test('formatQuestionLabel preserves rawPrefix when photo decides layout', async () => {
+  const { formatQuestionLabel } = await import('./pagination');
+  assert.equal(formatQuestionLabel('1', DEFAULT_STYLE_PROFILE, '1°)', false), '1°)');
+  assert.equal(formatQuestionLabel('1', DEFAULT_STYLE_PROFILE, '1)', false), '1)');
+  assert.equal(formatQuestionLabel('1', DEFAULT_STYLE_PROFILE, '1)', true), '1.');
+});
+
 

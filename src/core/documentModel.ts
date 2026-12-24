@@ -49,15 +49,15 @@ export interface StyleProfile {
 export const DEFAULT_STYLE_PROFILE: StyleProfile = {
   source: 'default',
   summary:
-    'Default LaTeX-like academic layout: A4 portrait, classic serif typography, centered title, underlined exercise headings, numbered questions, and centered formulas.',
+    'Photo-faithful academic A4 layout: classic serif typography, preserving each photo’s own headers, borders, columns, alignment, numbering, checkboxes, figures, and footers.',
   fontFamily: 'serif',
   fontSizePt: 10.5,
-  lineHeight: 1.38,
+  lineHeight: 1.36,
   marginsMm: {
-    top: 16,
-    right: 16,
-    bottom: 18,
-    left: 16,
+    top: 14,
+    right: 14,
+    bottom: 14,
+    left: 14,
   },
   titleAlignment: 'center',
   titleRule: false,
@@ -66,7 +66,7 @@ export const DEFAULT_STYLE_PROFILE: StyleProfile = {
   questionNumberStyle: 'dot',
   subquestionStyle: 'paren-letter',
   displayMathAlignment: 'center',
-  showPageNumbers: true,
+  showPageNumbers: false,
   showHeaderRule: false,
   columns: 1,
 };
@@ -86,6 +86,18 @@ export type ConversionStatus =
   | 'converting'
   | 'done'
   | 'error';
+
+export type Box2d = [number, number, number, number]; // [ymin, xmin, ymax, xmax] in 0..1000
+
+export interface DetectedRegionItem {
+  id: string;
+  assetId: string;
+  box_2d: Box2d;
+  kind: 'header' | 'figure';
+  align: 'center' | 'right';
+  caption?: string;
+  enhance?: boolean;
+}
 
 export interface PageSource {
   id: string;
@@ -112,6 +124,8 @@ export interface PageSource {
   convertedAt?: string;
   /** Asset IDs cropped from this page (logos, diagrams, physics figures) */
   assetIds?: string[];
+  /** Stored crop bounding boxes so users can manually fine-tune crops without re-running AI */
+  detectedRegions?: DetectedRegionItem[];
 }
 
 /** Maps cropped asset IDs to PNG data URLs */
@@ -123,17 +137,39 @@ export interface InlineSegment {
 }
 
 export type TableColAlign = 'l' | 'c' | 'r';
+export type HeaderBoxStyle = 'none' | 'dashed' | 'solid';
+export type FooterRuleStyle = 'none' | 'single' | 'double';
 
 export type DocumentBlock =
-  | { id: string; type: 'logo'; assetId: string; alt?: string }
-  | { id: string; type: 'headerBlock'; left: string[]; right: string[] }
+  | { id: string; type: 'pageBorder'; style: 'solid' | 'double' | 'thin' }
+  | { id: string; type: 'logo'; assetId: string; alt?: string; align?: 'center' | 'left' | 'right' }
+  | {
+      id: string;
+      type: 'headerBlock';
+      left: string[];
+      right: string[];
+      leftBox?: HeaderBoxStyle;
+      rightBox?: HeaderBoxStyle;
+      leftLogoAssetId?: string;
+      rightLogoAssetId?: string;
+    }
   | { id: string; type: 'title'; content: string; subtitle?: string }
   | { id: string; type: 'subtitle'; content: string }
   | { id: string; type: 'meta'; content: string }
-  | { id: string; type: 'exercise'; label: string; title?: string }
+  | { id: string; type: 'exercise'; label: string; title?: string; hasColon?: boolean }
   | { id: string; type: 'heading'; level: 1 | 2 | 3; content: string }
-  | { id: string; type: 'question'; label: string; content: string }
-  | { id: string; type: 'subquestion'; label: string; content: string }
+  | { id: string; type: 'question'; label: string; content: string; rawPrefix?: string }
+  | { id: string; type: 'subquestion'; label: string; content: string; rawPrefix?: string }
+  | { id: string; type: 'checkboxItem'; content: string }
+  | { id: string; type: 'choiceGrid'; cols: number; checkbox: boolean; items: string[] }
+  | { id: string; type: 'dottedLines'; count: number }
+  | {
+      id: string;
+      type: 'columns';
+      count: 2 | 3;
+      rule: boolean;
+      columns: DocumentBlock[][];
+    }
   | { id: string; type: 'paragraph'; content: string }
   | { id: string; type: 'displayMath'; latex: string; tag?: string }
   | {
@@ -156,7 +192,7 @@ export type DocumentBlock =
     }
   | { id: string; type: 'list'; ordered: boolean; items: string[] }
   | { id: string; type: 'callout'; label: string; content: string }
-  | { id: string; type: 'footerBlock'; left: string; right: string }
+  | { id: string; type: 'footerBlock'; left: string; right: string; rule?: FooterRuleStyle }
   | { id: string; type: 'pageBreak' }
   | { id: string; type: 'divider' };
 
@@ -173,15 +209,34 @@ export interface GeminiModelInfo {
 }
 
 export type ThemeMode = 'light' | 'dark';
+export type UiFontSize = 'sm' | 'md' | 'lg';
 
 export interface AppSettings {
   apiKey: string;
   selectedModel: string;
   theme: ThemeMode;
   styleProfile: StyleProfile;
+  /** When false (default), the photographed page always decides its layout. */
+  applyStyleExample: boolean;
   styleExampleDataUrl?: string;
   styleExampleMimeType?: string;
   styleExampleName?: string;
+  /** Interface text scale */
+  uiFontSize: UiFontSize;
+  /** Source editor font size in px (11..18) */
+  editorFontSize: number;
+  /** Source editor line wrapping */
+  editorWordWrap: boolean;
+  /** Default A4 preview zoom factor (0.55..1.3) */
+  defaultPreviewZoom: number;
+  /** Compare magnifier lens diameter in px (140..320) */
+  magnifierSize: number;
+  /** Compare magnifier zoom multiplier (1.5..4.5) */
+  magnifierZoom: number;
+  /** Whether to embed cropped photo diagrams/logos in PDF/DOCX exports */
+  exportEmbedCrops: boolean;
+  /** Whether to auto-fit each photographed page onto a single A4 page */
+  autoFitOnePage: boolean;
 }
 
 export interface SavedWorkspace {
@@ -197,4 +252,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   selectedModel: '',
   theme: 'light',
   styleProfile: DEFAULT_STYLE_PROFILE,
+  applyStyleExample: false,
+  uiFontSize: 'md',
+  editorFontSize: 13,
+  editorWordWrap: true,
+  defaultPreviewZoom: 0.88,
+  magnifierSize: 220,
+  magnifierZoom: 2.5,
+  exportEmbedCrops: true,
+  autoFitOnePage: true,
 };

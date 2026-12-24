@@ -1,5 +1,7 @@
 import type {
   DocumentBlock,
+  FooterRuleStyle,
+  HeaderBoxStyle,
   InlineSegment,
   PageSource,
   TableColAlign,
@@ -17,9 +19,24 @@ export function resetBlockIdCounter(): void {
 }
 
 /**
+ * Strips leading bullet/checkbox token from a line or choice item.
+ * Returns whether the text started with a checkbox symbol.
+ */
+export function extractLeadingCheckbox(raw: string): { isCheckbox: boolean; content: string } {
+  const trimmed = raw.trim();
+  const match = trimmed.match(
+    /^(?:[-•*]\s+)?(?:\\checkbox\b|\\square\b|\\Box\b|\$\\square\$|\$\\Box\$|□|☐)\s*/i
+  );
+  if (match) {
+    return { isCheckbox: true, content: trimmed.slice(match[0].length).trim() };
+  }
+  return { isCheckbox: false, content: trimmed };
+}
+
+/**
  * Splits an inline prose string into typed segments:
- * plain text, $inline math$, **bold**, \textbf{...}, *italic*, \emph{...},
- * \underline{...}, and [illisible] markers.
+ * plain text (with \& \% \_ \# \$ unescaped!), $inline math$, **bold**, \textbf{...},
+ * *italic*, \emph{...}, \textit{...}, \underline{...}, and [illisible] markers.
  */
 export function parseInlineSegments(input: string): InlineSegment[] {
   const segments: InlineSegment[] = [];
@@ -34,11 +51,24 @@ export function parseInlineSegments(input: string): InlineSegment[] {
   };
 
   while (i < input.length) {
-    // Escaped dollar sign
-    if (input[i] === '\\' && input[i + 1] === '$') {
-      buffer += '$';
-      i += 2;
-      continue;
+    // Unescape common LaTeX punctuation inside text so "&" NEVER renders as "\&"
+    if (input[i] === '\\' && i + 1 < input.length) {
+      const next = input[i + 1];
+      if (next === '$' || next === '&' || next === '%' || next === '_' || next === '#') {
+        buffer += next;
+        i += 2;
+        continue;
+      }
+      if (next === '{' || next === '}') {
+        buffer += next;
+        i += 2;
+        continue;
+      }
+      if (next === ' ') {
+        buffer += ' ';
+        i += 2;
+        continue;
+      }
     }
 
     // Inline math: \( ... \)
@@ -89,8 +119,33 @@ export function parseInlineSegments(input: string): InlineSegment[] {
       }
     }
 
-    // \textbf{...}, \emph{...}, \textit{...}, \underline{...}
+    // \checkbox or \square inline symbol
     if (input[i] === '\\') {
+      const cbMatch = input.slice(i).match(/^\\(checkbox|square|Box)\b\s*/);
+      if (cbMatch) {
+        buffer += '□ ';
+        i += cbMatch[0].length;
+        continue;
+      }
+      // \dotfill -> visual dots
+      const dotMatch = input.slice(i).match(/^\\dotfill\b/);
+      if (dotMatch) {
+        buffer += ' ........................ ';
+        i += dotMatch[0].length;
+        continue;
+      }
+      // \text{...} or \textrm{...} in prose
+      const txtCmd = input.slice(i).match(/^\\text(?:rm)?\{/);
+      if (txtCmd) {
+        const openIdx = i + txtCmd[0].length - 1;
+        const closeIdx = findMatchingBrace(input, openIdx);
+        if (closeIdx !== -1) {
+          buffer += input.slice(openIdx + 1, closeIdx);
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+      // \textbf{...}, \emph{...}, \textit{...}, \underline{...}
       const cmdMatch = input
         .slice(i)
         .match(/^\\(textbf|emph|textit|underline)\{/);
@@ -125,7 +180,7 @@ export function parseInlineSegments(input: string): InlineSegment[] {
       }
     }
 
-    // Markdown *italic* (only when not preceded by space-only ambiguity)
+    // Markdown *italic*
     if (input[i] === '*' && input[i + 1] !== ' ' && input[i + 1] !== '*') {
       const end = input.indexOf('*', i + 1);
       if (end !== -1 && end > i + 1 && input[end - 1] !== ' ') {
@@ -174,7 +229,6 @@ function extractTag(latex: string): { latex: string; tag?: string } {
 
 /**
  * Parses a LaTeX tabular column specification like "l|ccccc" or "|c|c|c|"
- * into per-column alignments and boundary vertical border flags.
  */
 function parseTabularColSpec(spec: string): {
   alignments: TableColAlign[];
@@ -203,9 +257,6 @@ function parseTabularColSpec(spec: string): {
   return { alignments, verticalBorders };
 }
 
-/**
- * Splits a LaTeX table row by unescaped '&' outside braces and nested math/environments.
- */
 function splitTableRowCells(row: string): string[] {
   const cells: string[] = [];
   let cur = '';
@@ -238,9 +289,6 @@ function splitTableRowCells(row: string): string[] {
   return cells;
 }
 
-/**
- * Parses a LaTeX \begin{tabular}{spec} ... \end{tabular} body into a table DocumentBlock.
- */
 function parseLatexTabular(
   colSpecRaw: string,
   bodyRaw: string,
@@ -250,12 +298,10 @@ function parseLatexTabular(
   const rows: string[][] = [];
   const horizontalBorders: boolean[] = [false];
 
-  // Tokenize by \\ (outside braces) while keeping rule tokens inline
   const normalizedBody = bodyRaw
     .replace(/\\(hline|toprule|midrule|bottomrule|hline\s*\\hline)\b/g, ' __HLINE__ ')
     .replace(/\\cline\{[^{}]*\}/g, ' __HLINE__ ');
 
-  // Split into row chunks separated by \\ outside braces
   const chunks: string[] = [];
   let cur = '';
   let braceDepth = 0;
@@ -268,7 +314,6 @@ function parseLatexTabular(
       chunks.push(cur);
       cur = '';
       i += 1;
-      // skip optional row spacing like [4pt] (never eat math intervals like [0, 20[)
       if (normalizedBody[i + 1] === '[') {
         const endBr = normalizedBody.indexOf(']', i + 1);
         if (endBr !== -1) {
@@ -288,20 +333,17 @@ function parseLatexTabular(
     let working = chunk.trim();
     if (!working) continue;
 
-    // Leading horizontal rules apply to the boundary before this row
     while (working.startsWith('__HLINE__')) {
       horizontalBorders[horizontalBorders.length - 1] = true;
       working = working.slice('__HLINE__'.length).trim();
     }
 
-    // Trailing horizontal rules (if no cells left, just mark boundary)
     let hasTrailingRule = false;
     while (working.endsWith('__HLINE__')) {
       hasTrailingRule = true;
       working = working.slice(0, -'__HLINE__'.length).trim();
     }
 
-    // Remove stray inline __HLINE__ markers inside a cell chunk
     working = working.replace(/__HLINE__/g, '').trim();
 
     if (!working) {
@@ -318,11 +360,7 @@ function parseLatexTabular(
 
   if (rows.length === 0) return null;
 
-  const colCount = Math.max(
-    spec.alignments.length,
-    ...rows.map((r) => r.length),
-    1
-  );
+  const colCount = Math.max(spec.alignments.length, ...rows.map((r) => r.length), 1);
 
   const alignments: TableColAlign[] = Array.from({ length: colCount }, (_, i) =>
     spec.alignments[i] || 'c'
@@ -334,7 +372,6 @@ function parseLatexTabular(
     Array.from({ length: colCount }, (_, i) => r[i] ?? '')
   );
 
-  // If no explicit \hline at all, default to clean booktabs top/header/bottom borders
   const hasAnyRule = horizontalBorders.some(Boolean);
   if (!hasAnyRule) {
     horizontalBorders[0] = true;
@@ -353,13 +390,9 @@ function parseLatexTabular(
   };
 }
 
-/**
- * Parses Markdown pipe tables:
- * | A | B |
- * | :--- | :---: |
- * | 1 | 2 |
- */
-function parseMarkdownTable(tableLines: string[]): Extract<DocumentBlock, { type: 'table' }> | null {
+function parseMarkdownTable(
+  tableLines: string[]
+): Extract<DocumentBlock, { type: 'table' }> | null {
   const splitPipe = (line: string): string[] => {
     const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
     return trimmed.split('|').map((c) => c.trim());
@@ -394,13 +427,20 @@ function parseMarkdownTable(tableLines: string[]): Extract<DocumentBlock, { type
   if (rows.length === 0) return null;
 
   const colCount = Math.max(...rows.map((r) => r.length), alignmentsRaw.length, 1);
-  const alignments: TableColAlign[] = Array.from({ length: colCount }, (_, i) => alignmentsRaw[i] || 'c');
-  const normalizedRows = rows.map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ''));
-  const verticalBorders = Array.from({ length: colCount + 1 }, (_, i) =>
-    headerHasOuterPipes || (i > 0 && i < colCount)
+  const alignments: TableColAlign[] = Array.from(
+    { length: colCount },
+    (_, i) => alignmentsRaw[i] || 'c'
   );
-  const horizontalBorders = Array.from({ length: normalizedRows.length + 1 }, (_, i) =>
-    i === 0 || i === 1 || i === normalizedRows.length
+  const normalizedRows = rows.map((r) =>
+    Array.from({ length: colCount }, (_, i) => r[i] ?? '')
+  );
+  const verticalBorders = Array.from(
+    { length: colCount + 1 },
+    (_, i) => headerHasOuterPipes || (i > 0 && i < colCount)
+  );
+  const horizontalBorders = Array.from(
+    { length: normalizedRows.length + 1 },
+    (_, i) => i === 0 || i === 1 || i === normalizedRows.length
   );
 
   return {
@@ -413,12 +453,49 @@ function parseMarkdownTable(tableLines: string[]): Extract<DocumentBlock, { type
   };
 }
 
-/**
- * Parses clean LaTeX-flavored document source into structured DocumentBlock[] AST.
- * Designed so users can edit text and math comfortably without boilerplate.
- */
-export function parseDocumentSource(source: string): DocumentBlock[] {
-  resetBlockIdCounter();
+function extractLogoCommand(rawLines: string[]): {
+  logoAssetId?: string;
+  remaining: string[];
+} {
+  let logoAssetId: string | undefined;
+  const remaining: string[] = [];
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    const logoMatch = trimmed.match(/^\\logo\{([^{}]+)\}$/);
+    if (logoMatch && !logoAssetId) {
+      logoAssetId = logoMatch[1].trim();
+    } else if (trimmed.length > 0) {
+      remaining.push(trimmed);
+    }
+  }
+  return { logoAssetId, remaining };
+}
+
+function parseHeaderOptions(optRaw: string): {
+  leftBox: HeaderBoxStyle;
+  rightBox: HeaderBoxStyle;
+} {
+  let leftBox: HeaderBoxStyle = 'none';
+  let rightBox: HeaderBoxStyle = 'none';
+  const tokens = optRaw
+    .split(',')
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  for (const tok of tokens) {
+    if (tok === 'box=dashed' || tok === 'leftbox=dashed' || tok === 'dashed') {
+      leftBox = 'dashed';
+    } else if (tok === 'box=solid' || tok === 'leftbox=solid' || tok === 'solid') {
+      leftBox = 'solid';
+    } else if (tok === 'rightbox=dashed') {
+      rightBox = 'dashed';
+    } else if (tok === 'rightbox=solid') {
+      rightBox = 'solid';
+    }
+  }
+  return { leftBox, rightBox };
+}
+
+function parseLinesIntoBlocks(source: string): DocumentBlock[] {
   const normalized = source.replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
 
@@ -439,21 +516,18 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
     const rawLine = lines[i];
     const line = rawLine.trim();
 
-    // Blank line ends paragraph
     if (line.length === 0) {
       flushParagraph();
       i += 1;
       continue;
     }
 
-    // Comment line (ignore % page markers except special % --- page ---)
     if (line.startsWith('%')) {
       flushParagraph();
       i += 1;
       continue;
     }
 
-    // Explicit page break
     if (line === '\\newpage' || line === '\\pagebreak') {
       flushParagraph();
       blocks.push({ id: nextId('pb'), type: 'pageBreak' });
@@ -461,37 +535,168 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
+    // Page border: \pageborder or \pageborder{solid|double|thin}
+    const borderMatch = line.match(/^\\pageborder(?:\{(solid|double|thin)\})?$/i);
+    if (borderMatch) {
+      flushParagraph();
+      const styleRaw = (borderMatch[1] || 'solid').toLowerCase();
+      blocks.push({
+        id: nextId('bdr'),
+        type: 'pageBorder',
+        style: styleRaw === 'double' ? 'double' : styleRaw === 'thin' ? 'thin' : 'solid',
+      });
+      i += 1;
+      continue;
+    }
+
     // Horizontal rule / divider
-    if (line === '---' || line === '\\hrule') {
+    if (line === '---' || line === '\\hrule' || line === '\\hrulefill') {
       flushParagraph();
       blocks.push({ id: nextId('div'), type: 'divider' });
       i += 1;
       continue;
     }
 
-    // University logo / top header banner crop: \logo{assetId} or \logo{assetId}{alt text}
-    if (line.startsWith('\\logo{')) {
+    // Full-width dotted answer lines: \dottedlines{n} or \answerlines{n}
+    const dotCmd = line.match(/^\\(?:dottedlines|answerlines)\{(\d+)\}$/i);
+    if (dotCmd) {
       flushParagraph();
-      const open1 = line.indexOf('{');
-      const close1 = findMatchingBrace(line, open1);
-      const assetId = close1 !== -1 ? line.slice(open1 + 1, close1).trim() : line.slice(open1 + 1).trim();
-      let alt: string | undefined;
-      if (close1 !== -1 && line[close1 + 1] === '{') {
-        const close2 = findMatchingBrace(line, close1 + 1);
-        if (close2 !== -1) {
-          alt = line.slice(close1 + 2, close2).trim() || undefined;
-        }
-      }
-      if (assetId) {
-        blocks.push({ id: nextId('logo'), type: 'logo', assetId, alt });
+      const count = Math.max(1, Math.min(30, Number(dotCmd[1]) || 1));
+      blocks.push({ id: nextId('dl'), type: 'dottedLines', count });
+      i += 1;
+      continue;
+    }
+
+    // Pure row of 12+ dots (or dot leaders / underscores) -> clean full-width dotted line(s)
+    if (/^[.\u2026·\s]{14,}$/.test(line) && (line.match(/[.\u2026·]/g) || []).length >= 12) {
+      flushParagraph();
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.type === 'dottedLines') {
+        prev.count += 1;
+      } else {
+        blocks.push({ id: nextId('dl'), type: 'dottedLines', count: 1 });
       }
       i += 1;
       continue;
     }
 
-    // Bottom footer bar: \footer{Left text}{Right text}
-    if (line.startsWith('\\footer{')) {
+    // Multi-column section: \begin{columns}[rule]{2} ... \columnbreak ... \end{columns}
+    // Also supports \begin{multicols}{2} ... \end{multicols}
+    const colStart = line.match(/^\\begin\{(columns|multicols)\}(?:\[([^\]]*)\])?(?:\{(\d+)\})?/i);
+    if (colStart) {
       flushParagraph();
+      const envName = colStart[1];
+      const endToken = `\\end{${envName}}`;
+      const optStr = (colStart[2] || '').toLowerCase();
+      const rule = optStr.includes('rule') || optStr.includes('divider') || optStr.includes('line');
+      const count = Number(colStart[3]) === 3 ? (3 as const) : (2 as const);
+
+      const innerLines: string[] = [];
+      let depth = 1;
+      i += 1;
+      while (i < lines.length) {
+        const cur = lines[i];
+        const curTrim = cur.trim();
+        if (new RegExp(`^\\\\begin\\{${envName}\\}`, 'i').test(curTrim)) {
+          depth += 1;
+        } else if (curTrim.includes(endToken)) {
+          depth -= 1;
+          if (depth === 0) {
+            i += 1;
+            break;
+          }
+        }
+        innerLines.push(cur);
+        i += 1;
+      }
+
+      const rawSegments = innerLines.join('\n').split(/\\columnbreak\b/i);
+      const parsedColumns = rawSegments.map((seg) => parseLinesIntoBlocks(seg));
+      while (parsedColumns.length < count) parsedColumns.push([]);
+
+      blocks.push({
+        id: nextId('cols'),
+        type: 'columns',
+        count,
+        rule,
+        columns: parsedColumns.slice(0, count),
+      });
+      continue;
+    }
+
+    // Choice grid: \begin{choices}[2] ... \item \square ... \end{choices}
+    const choicesStart = line.match(/^\\begin\{choices\}(?:\[(\d+)\])?/i);
+    if (choicesStart) {
+      flushParagraph();
+      const cols = Math.max(1, Math.min(4, Number(choicesStart[1]) || 2));
+      const endToken = '\\end{choices}';
+      const items: string[] = [];
+      let anyCheckbox = false;
+      i += 1;
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (cur.includes(endToken)) {
+          i += 1;
+          break;
+        }
+        if (/^\\(?:item|choice)\b/.test(cur)) {
+          const stripped = cur.replace(/^\\(?:item|choice)\s*/, '').trim();
+          const cb = extractLeadingCheckbox(stripped);
+          if (cb.isCheckbox) anyCheckbox = true;
+          items.push(cb.content);
+        } else if (cur.length > 0 && items.length > 0) {
+          items[items.length - 1] += ` ${cur}`;
+        } else if (cur.length > 0) {
+          const cb = extractLeadingCheckbox(cur);
+          if (cb.isCheckbox) anyCheckbox = true;
+          items.push(cb.content);
+        }
+        i += 1;
+      }
+      if (items.length > 0) {
+        blocks.push({
+          id: nextId('chg'),
+          type: 'choiceGrid',
+          cols,
+          checkbox: anyCheckbox || true,
+          items,
+        });
+      }
+      continue;
+    }
+
+    // University logo / top header banner crop: \logo[left|right|center]{assetId}{alt?}
+    if (line.startsWith('\\logo')) {
+      const logoHead = line.match(/^\\logo(?:\[(left|right|center)\])?\{/i);
+      if (logoHead) {
+        flushParagraph();
+        const align = (logoHead[1]?.toLowerCase() as 'left' | 'right' | 'center' | undefined) || 'center';
+        const open1 = line.indexOf('{');
+        const close1 = findMatchingBrace(line, open1);
+        const assetId =
+          close1 !== -1 ? line.slice(open1 + 1, close1).trim() : line.slice(open1 + 1).trim();
+        let alt: string | undefined;
+        if (close1 !== -1 && line[close1 + 1] === '{') {
+          const close2 = findMatchingBrace(line, close1 + 1);
+          if (close2 !== -1) {
+            alt = line.slice(close1 + 2, close2).trim() || undefined;
+          }
+        }
+        if (assetId) {
+          blocks.push({ id: nextId('logo'), type: 'logo', assetId, alt, align });
+        }
+        i += 1;
+        continue;
+      }
+    }
+
+    // Bottom footer bar: \footer[double|single|none]{Left text}{Right text}
+    const footerStart = line.match(/^\\footer(?:\[(double|single|none|rule)\])?\{/i);
+    if (footerStart) {
+      flushParagraph();
+      const optRaw = (footerStart[1] || 'none').toLowerCase();
+      const rule: FooterRuleStyle =
+        optRaw === 'double' ? 'double' : optRaw === 'single' || optRaw === 'rule' ? 'single' : 'none';
       const open1 = line.indexOf('{');
       const close1 = findMatchingBrace(line, open1);
       const left = close1 !== -1 ? line.slice(open1 + 1, close1).trim() : line.slice(open1 + 1).trim();
@@ -510,28 +715,31 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         }
       }
       if (left || right) {
-        blocks.push({ id: nextId('ftr'), type: 'footerBlock', left, right });
+        blocks.push({ id: nextId('ftr'), type: 'footerBlock', left, right, rule });
       }
       i += 1;
       continue;
     }
 
-    // Standalone "Left text \hfill Right text" -> clean footerBlock (never print literal \hfill!)
+    // Standalone "Left text \hfill Right text" -> clean footerBlock
     if (/\\hfill\b/.test(line) && !line.startsWith('\\header')) {
       flushParagraph();
       const parts = line.split(/\s*\\hfill\s*/);
       const left = (parts[0] || '').trim();
       const right = parts.slice(1).join(' ').trim();
       if (left || right) {
-        blocks.push({ id: nextId('ftr'), type: 'footerBlock', left, right });
+        blocks.push({ id: nextId('ftr'), type: 'footerBlock', left, right, rule: 'none' });
       }
       i += 1;
       continue;
     }
 
-    // Two-column institutional header: \header{Left 1 \\ Left 2}{Right 1 \\ Right 2}
-    if (line.startsWith('\\header{')) {
+    // Two-column institutional header: \header[box=dashed]{Left 1 \\ Left 2}{Right 1 \\ \logo{header}}
+    const hdrStart = line.match(/^\\(?:header|headerbox)(?:\[([^\]]*)\])?\{/i);
+    if (hdrStart) {
       flushParagraph();
+      const isHeaderBoxAlias = line.toLowerCase().startsWith('\\headerbox');
+      const opts = parseHeaderOptions(hdrStart[1] || (isHeaderBoxAlias ? 'box=dashed' : ''));
       const open1 = line.indexOf('{');
       const close1 = findMatchingBrace(line, open1);
       const leftRaw = close1 !== -1 ? line.slice(open1 + 1, close1).trim() : line.slice(open1 + 1).trim();
@@ -543,7 +751,6 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
           const close2 = findMatchingBrace(line, open2);
           rightRaw = close2 !== -1 ? line.slice(open2 + 1, close2).trim() : line.slice(open2 + 1).trim();
         } else if (i + 1 < lines.length && lines[i + 1].trim().startsWith('{')) {
-          // Handle second argument placed on the next line
           i += 1;
           const nextLine = lines[i].trim();
           const close2 = findMatchingBrace(nextLine, 0);
@@ -555,16 +762,30 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
           .split(/\s*\\\\\s*|\n+/)
           .map((s) => s.trim())
           .filter((s) => s.length > 0);
-      const left = splitLines(leftRaw);
-      const right = splitLines(rightRaw);
-      if (left.length > 0 || right.length > 0) {
-        blocks.push({ id: nextId('hdr'), type: 'headerBlock', left, right });
+      const leftParsed = extractLogoCommand(splitLines(leftRaw));
+      const rightParsed = extractLogoCommand(splitLines(rightRaw));
+      if (
+        leftParsed.remaining.length > 0 ||
+        rightParsed.remaining.length > 0 ||
+        leftParsed.logoAssetId ||
+        rightParsed.logoAssetId
+      ) {
+        blocks.push({
+          id: nextId('hdr'),
+          type: 'headerBlock',
+          left: leftParsed.remaining,
+          right: rightParsed.remaining,
+          leftBox: opts.leftBox !== 'none' ? opts.leftBox : undefined,
+          rightBox: opts.rightBox !== 'none' ? opts.rightBox : undefined,
+          leftLogoAssetId: leftParsed.logoAssetId,
+          rightLogoAssetId: rightParsed.logoAssetId,
+        });
       }
       i += 1;
       continue;
     }
 
-    // Separate \headerleft{...} / \headerright{...} lines (merge consecutive pair into one headerBlock)
+    // Separate \headerleft{...} / \headerright{...}
     if (line.startsWith('\\headerleft{') || line.startsWith('\\headerright{')) {
       flushParagraph();
       const isLeft = line.startsWith('\\headerleft{');
@@ -576,7 +797,11 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
       const prev = blocks[blocks.length - 1];
-      if (prev && prev.type === 'headerBlock' && ((isLeft && prev.left.length === 0) || (!isLeft && prev.right.length === 0))) {
+      if (
+        prev &&
+        prev.type === 'headerBlock' &&
+        ((isLeft && prev.left.length === 0) || (!isLeft && prev.right.length === 0))
+      ) {
         if (isLeft) prev.left = parts;
         else prev.right = parts;
       } else {
@@ -623,7 +848,6 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       const open = line.indexOf('{');
       const close = findMatchingBrace(line, open);
       const rawContent = close !== -1 ? line.slice(open + 1, close).trim() : line.slice(open + 1).trim();
-      // Never print literal \\ or \hfill inside \meta
       const content = rawContent
         .replace(/\s*\\\\\s*/g, ' — ')
         .replace(/\s*\\hfill\s*/g, ' — ')
@@ -635,7 +859,7 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
-    // Exercise heading: \exercice{Exercice 1}{Optional title} or ## Exercice ...
+    // Exercise heading: \exercice{Exercice 1}{Optional title}
     if (line.startsWith('\\exercice{') || line.startsWith('\\exercise{')) {
       flushParagraph();
       const open1 = line.indexOf('{');
@@ -656,7 +880,9 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
     if (line.startsWith('## ')) {
       flushParagraph();
       const text = line.slice(3).trim();
-      const exMatch = text.match(/^(Exercice\s+[\dA-Za-zIVX]+(?:\s*[:.\-–—]\s*)(.*)|Exercise\s+[\dA-Za-zIVX]+(?:\s*[:.\-–—]\s*)(.*))$/i);
+      const exMatch = text.match(
+        /^(Exercice\s+[\dA-Za-zIVX]+(?:\s*[:.\-–—]\s*)(.*)|Exercise\s+[\dA-Za-zIVX]+(?:\s*[:.\-–—]\s*)(.*))$/i
+      );
       if (exMatch) {
         const parts = text.split(/\s*[:.\-–—]\s*/);
         const label = parts[0].trim();
@@ -678,7 +904,6 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
-    // \section*{...} / \subsection*{...}
     if (line.startsWith('\\section*{') || line.startsWith('\\section{')) {
       flushParagraph();
       const open = line.indexOf('{');
@@ -708,7 +933,7 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
-    // Display math block: $$ ... $$ (single or multi-line)
+    // Display math block: $$ ... $$
     if (line.startsWith('$$')) {
       flushParagraph();
       const afterOpen = line.slice(2);
@@ -782,7 +1007,7 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
-    // LaTeX tabular environment: \begin{tabular}{l|ccccc} ... \end{tabular}
+    // LaTeX tabular environment
     if (/^\\begin\{tabular\*?\}/.test(line)) {
       flushParagraph();
       const endRegex = /\\end\{tabular\*?\}/;
@@ -801,7 +1026,9 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         i += 1;
       }
       const fullTabular = envLines.join('\n');
-      const startMatch = fullTabular.match(/^\\begin\{tabular\*?\}(?:\[[^\]]*\])?(?:\{[^{}]*\}(?=\s*\{))?\s*\{/);
+      const startMatch = fullTabular.match(
+        /^\\begin\{tabular\*?\}(?:\[[^\]]*\])?(?:\{[^{}]*\}(?=\s*\{))?\s*\{/
+      );
       let colSpec = '';
       let bodyStart = 0;
       if (startMatch) {
@@ -813,7 +1040,8 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         }
       }
       const endMatch = fullTabular.match(/\\end\{tabular\*?\}/);
-      const bodyEnd = endMatch && endMatch.index !== undefined ? endMatch.index : fullTabular.length;
+      const bodyEnd =
+        endMatch && endMatch.index !== undefined ? endMatch.index : fullTabular.length;
       const body = fullTabular.slice(bodyStart, bodyEnd);
       const parsedTable = parseLatexTabular(colSpec, body);
       if (parsedTable) {
@@ -822,8 +1050,7 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
-    // Figure / graph / diagram placeholder: \begin{figure}{Caption} Description \end{figure}
-    // or \begin{tikzpicture} ... \end{tikzpicture}
+    // Figure / graph / diagram environment
     if (/^\\begin\{(figure\*?|tikzpicture|graph|diagram)\}/i.test(line)) {
       flushParagraph();
       const envMatch = line.match(/^\\begin\{(figure\*?|tikzpicture|graph|diagram)\}/i)!;
@@ -846,7 +1073,6 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       const fullEnv = envLines.join('\n');
       const isTikz = /^tikzpicture$/i.test(envName);
 
-      // Extract optional [options] such as [fig_1,right] or [right] or [fig_1]
       let assetId: string | undefined;
       let align: 'center' | 'right' | undefined;
       const parseFigureOptions = (optRaw: string) => {
@@ -858,7 +1084,17 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
           const low = tok.toLowerCase();
           if (low === 'right' || low === 'r' || low === 'ci-contre') {
             align = 'right';
-          } else if (low === 'center' || low === 'centered' || low === 'c' || low === 'h' || low === 'ht' || low === 'htbp' || low === 't' || low === 'b' || low === 'p') {
+          } else if (
+            low === 'center' ||
+            low === 'centered' ||
+            low === 'c' ||
+            low === 'h' ||
+            low === 'ht' ||
+            low === 'htbp' ||
+            low === 't' ||
+            low === 'b' ||
+            low === 'p'
+          ) {
             if (low === 'center' || low === 'centered' || low === 'c') align = 'center';
           } else {
             assetId = tok;
@@ -871,9 +1107,10 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         parseFigureOptions(startBracket[1]);
       }
 
-      // Extract optional caption from \begin{figure}{Caption} or \caption{...}
       let caption: string | undefined;
-      const headerArgMatch = fullEnv.match(/^\\begin\{(?:figure\*?|graph|diagram)\}(?:\[[^\]]*\])?\s*\{/i);
+      const headerArgMatch = fullEnv.match(
+        /^\\begin\{(?:figure\*?|graph|diagram)\}(?:\[[^\]]*\])?\s*\{/i
+      );
       let bodyText = fullEnv;
       if (headerArgMatch) {
         const openIdx = headerArgMatch[0].length - 1;
@@ -886,7 +1123,6 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         bodyText = fullEnv.replace(/^\\begin\{[^}]+\}(?:\[[^\]]*\])?/, '');
       }
 
-      // Also tolerate trailing [assetId] right after {Caption}
       const trailingOpt = bodyText.match(/^\s*\[([^\]]+)\]/);
       if (trailingOpt) {
         parseFigureOptions(trailingOpt[1]);
@@ -895,7 +1131,6 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
 
       bodyText = bodyText.replace(endToken, '').trim();
 
-      // Extract optional \includegraphics[...]{assetId}
       const incMatch = bodyText.match(/\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/);
       if (incMatch) {
         assetId = assetId || incMatch[1].trim();
@@ -907,12 +1142,11 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         const openIdx = captionCmd.index + captionCmd[0].length - 1;
         const closeIdx = findMatchingBrace(bodyText, openIdx);
         if (closeIdx !== -1) {
-          caption = caption || bodyText.slice(openIdx + 1, closeIdx).trim();
+          caption = caption || bodyText.slice(openIdx + 1, closeIdx).trim() || undefined;
           bodyText = (bodyText.slice(0, captionCmd.index) + bodyText.slice(closeIdx + 1)).trim();
         }
       }
 
-      // If figure wraps a tabular table, render the real table instead of a placeholder!
       if (/\\begin\{tabular\*?\}/.test(bodyText)) {
         const innerMatch = bodyText.match(/\\begin\{tabular\*?\}(?:\[[^\]]*\])?\s*\{/);
         if (innerMatch && innerMatch.index !== undefined) {
@@ -940,14 +1174,18 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         type: 'figure',
         caption,
         description,
-        kind: isTikz || /graph/i.test(envName) ? 'graph' : /diagram/i.test(envName) ? 'diagram' : 'figure',
+        kind: isTikz || /graph/i.test(envName)
+          ? 'graph'
+          : /diagram/i.test(envName)
+            ? 'diagram'
+            : 'figure',
         assetId,
         align: align || 'center',
       });
       continue;
     }
 
-    // Markdown pipe table (at least 2 consecutive lines with |)
+    // Markdown pipe table
     if (
       line.includes('|') &&
       i + 1 < lines.length &&
@@ -968,8 +1206,10 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       }
     }
 
-    // Math environments: \begin{align*}, \begin{equation*}, \begin{gather*}, \begin{cases}
-    const mathEnvMatch = line.match(/^\\begin\{(align\*?|equation\*?|gather\*?|multline\*?|alignat\*?)\}/);
+    // Math environments
+    const mathEnvMatch = line.match(
+      /^\\begin\{(align\*?|equation\*?|gather\*?|multline\*?|alignat\*?)\}/
+    );
     if (mathEnvMatch) {
       flushParagraph();
       const envName = mathEnvMatch[1];
@@ -993,8 +1233,10 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
       continue;
     }
 
-    // Callout / Remark / Definition / Theorem environment: \begin{callout}{Label} ... \end{callout}
-    const calloutStart = line.match(/^\\begin\{(callout|theoreme|definition|remarque|proposition|lemme|exemple|rappel|indication)\}(?:\{([^{}]*)\})?/i);
+    // Callout environments
+    const calloutStart = line.match(
+      /^\\begin\{(callout|theoreme|definition|remarque|proposition|lemme|exemple|rappel|indication)\}(?:\{([^{}]*)\})?/i
+    );
     if (calloutStart) {
       flushParagraph();
       const envName = calloutStart[1];
@@ -1034,6 +1276,7 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
     }
 
     // Lists: \begin{itemize} / \begin{enumerate}
+    // If all items start with a checkbox symbol, render as bullet-free checkboxItem blocks!
     const listEnv = line.match(/^\\begin\{(itemize|enumerate)\}/);
     if (listEnv) {
       flushParagraph();
@@ -1055,12 +1298,28 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         i += 1;
       }
       if (items.length > 0) {
-        blocks.push({ id: nextId('list'), type: 'list', ordered, items });
+        const checked = items.map(extractLeadingCheckbox);
+        if (!ordered && checked.every((c) => c.isCheckbox)) {
+          checked.forEach((c) => {
+            blocks.push({ id: nextId('cb'), type: 'checkboxItem', content: c.content });
+          });
+        } else {
+          blocks.push({ id: nextId('list'), type: 'list', ordered, items });
+        }
       }
       continue;
     }
 
-    // Markdown bullet list (- item or * item)
+    // Standalone checkbox line: \checkbox ..., \square ..., $\square$ ..., □ ..., - □ ...
+    const cbLine = extractLeadingCheckbox(line);
+    if (cbLine.isCheckbox) {
+      flushParagraph();
+      blocks.push({ id: nextId('cb'), type: 'checkboxItem', content: cbLine.content });
+      i += 1;
+      continue;
+    }
+
+    // Markdown bullet list (- item or • item)
     if (/^[-•]\s+/.test(line)) {
       flushParagraph();
       const items: string[] = [];
@@ -1068,7 +1327,14 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         items.push(lines[i].trim().replace(/^[-•]\s+/, ''));
         i += 1;
       }
-      blocks.push({ id: nextId('list'), type: 'list', ordered: false, items });
+      const checked = items.map(extractLeadingCheckbox);
+      if (checked.every((c) => c.isCheckbox)) {
+        checked.forEach((c) => {
+          blocks.push({ id: nextId('cb'), type: 'checkboxItem', content: c.content });
+        });
+      } else {
+        blocks.push({ id: nextId('list'), type: 'list', ordered: false, items });
+      }
       continue;
     }
 
@@ -1080,6 +1346,7 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
         id: nextId('sq'),
         type: 'subquestion',
         label: subMatch[1].replace(/^\(|\)$/g, '').replace(/[\)\.]$/, ''),
+        rawPrefix: subMatch[1],
         content: subMatch[2].trim(),
       });
       i += 1;
@@ -1087,15 +1354,17 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
     }
 
     // Question: 1. ..., 1) ..., Q1. ..., Question 1 : ...
-    const qMatch = line.match(/^(?:(Question\s+\d+)\s*[:.]\s*|(\d+)[\.\)]\s+)(.+)$/i);
+    const qMatch = line.match(/^(?:(Question\s+\d+)\s*[:.]\s*|(\d+)([\.\)])\s+)(.+)$/i);
     if (qMatch) {
       flushParagraph();
       const label = qMatch[1] ? qMatch[1] : qMatch[2];
+      const rawPrefix = qMatch[1] ? qMatch[1] : `${qMatch[2]}${qMatch[3]}`;
       blocks.push({
         id: nextId('q'),
         type: 'question',
         label: label.trim(),
-        content: qMatch[3].trim(),
+        rawPrefix,
+        content: qMatch[4].trim(),
       });
       i += 1;
       continue;
@@ -1108,6 +1377,14 @@ export function parseDocumentSource(source: string): DocumentBlock[] {
 
   flushParagraph();
   return blocks;
+}
+
+/**
+ * Parses clean LaTeX-flavored document source into structured DocumentBlock[] AST.
+ */
+export function parseDocumentSource(source: string): DocumentBlock[] {
+  resetBlockIdCounter();
+  return parseLinesIntoBlocks(source);
 }
 
 /**
@@ -1124,20 +1401,17 @@ export function countIllegibleMarkers(source: string): number {
 export function validateLatexSyntax(source: string): string[] {
   const issues: string[] = [];
 
-  // Count unescaped $$ pairs
   const displayDelims = source.match(/(?<!\\)\$\$/g);
   if (displayDelims && displayDelims.length % 2 !== 0) {
     issues.push('Unclosed display formula delimiter ($$).');
   }
 
-  // Strip display math blocks before counting single $
   const withoutDisplay = source.replace(/(?<!\\)\$\$[\s\S]*?(?<!\\)\$\$/g, '');
   const singleDollars = withoutDisplay.match(/(?<!\\)\$/g);
   if (singleDollars && singleDollars.length % 2 !== 0) {
     issues.push('Unclosed inline formula delimiter ($).');
   }
 
-  // Check curly braces balance
   let depth = 0;
   for (let i = 0; i < source.length; i += 1) {
     if (source[i] === '\\') {
@@ -1155,7 +1429,6 @@ export function validateLatexSyntax(source: string): string[] {
     issues.push(`Unclosed curly brace "{" (${depth} missing "}").`);
   }
 
-  // Check mismatched \[ and \]
   const openBracket = (source.match(/\\\[/g) || []).length;
   const closeBracket = (source.match(/\\\]/g) || []).length;
   if (openBracket !== closeBracket) {

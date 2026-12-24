@@ -587,52 +587,71 @@ export async function transcribePageImageBrowser(params: {
   headerBanner?: DetectedHeaderBanner;
   figures?: DetectedFigureRegion[];
 }> {
-  const systemInstruction = `You are a meticulous mathematical and physics transcriptionist converting a smartphone photo of a printed page into clean, structured LaTeX-flavored text, while preserving visual fidelity to the original layout.
+  const systemInstruction = `You are a meticulous mathematical and physics transcriptionist converting a smartphone photo of a printed page into clean, structured LaTeX-flavored text. The goal is a CLEAN, FAITHFUL COPY of this exact page: same layout, same positions, same columns, same boxes, same borders, same alignment, same bold/italic/underline, without shadows, fingers, desk background, or handwritten marks.
 
 STRICT CONVERSION RULES (MANDATORY):
 1. Transcribe EXACTLY what is printed on the foreground page, in the ORIGINAL language (typically French).
-2. DO NOT translate, solve, complete, simplify, correct, summarize, or add ANY explanation or text.
-3. COMPLETELY IGNORE fingers, hands, desk/table background, shadows, folds, pen doodles not part of the printed exercise, and faint bleed-through text coming from the back of the sheet.
-4. Whenever any word, symbol, index, exponent, or formula is blurry, cut off, hidden by a finger, or genuinely unreadable, write exactly [illisible] in place of that part. NEVER guess or invent missing math.
-5. Keep ALL suspected typos, missing accents, grammatical mistakes, or odd symbols EXACTLY as printed in the transcription. List each suspected typo in the "warnings" array with a SHORT CONTIGUOUS verbatim excerpt copied straight from "latex" (never join distant phrases with "...") and a concise note explaining what looks suspicious.
+2. The PHOTO decides the layout. Never apply formatting from another document and NEVER invent or borrow a title from another sheet.
+3. DO NOT translate, solve, complete, simplify, correct, summarize, or add bullets, captions, or ANY text that is not printed on the paper.
+4. Write ampersands as plain "&" (NEVER "\\&") inside text/titles/headers/subtitles.
+5. COMPLETELY IGNORE fingers, hands, desk/table background, shadows, folds, handwritten pen marks/scribbles/answers, and faint bleed-through text from the back of the sheet.
+6. Whenever any word, symbol, index, exponent, or formula is genuinely unreadable, write exactly [illisible] in place of that part. NEVER guess missing math.
+7. Keep ALL suspected typos, missing accents, grammatical mistakes, or odd symbols EXACTLY as printed in "latex". List each suspected typo in "warnings" with a SHORT CONTIGUOUS verbatim excerpt copied straight from "latex" and a concise note.
 
 REAL LOGO, BANNER & FIGURE CROPPING (IMPORTANT):
 - Bounding boxes use normalized coordinates [ymin, xmin, ymax, xmax] from 0 to 1000 relative to the full image (0,0 = top-left; 1000,1000 = bottom-right).
-- "headerBanner": If the top of the page has a printed UNIVERSITY LOGO, circular emblem/seal, crest, or graphical Arabic/Tifinagh/French header banner, return its TIGHT bounding box covering the ENTIRE banner (both the emblem AND the companion university text beside it, with a small breathing margin). In "latex", put \\logo{header} on its own line FIRST, and DO NOT retype the banner text as plain text, \\meta{...}, or \\header{...} with \\\\.
-- "figures": For EVERY printed physics diagram, vector drawing, coordinate system, curve, cardioid, plot, histogram, circuit, or geometric shape on the page, return an entry in "figures" with:
-  - "id": short unique id like "fig_1", "fig_2"
-  - "box_2d": [ymin, xmin, ymax, xmax] tightly framing the ENTIRE drawing including ALL axis labels, arrowheads, vector names, angles, tick labels, and dashed guides (do NOT include the surrounding question paragraphs, and do NOT include the FIGURE caption line below if you put it in "caption")
-  - "caption": exact printed caption below the drawing if any (e.g. "FIGURE 1 – Cardioïde"), otherwise omit
-  - "align": "right" if the diagram sits on the right side beside text/questions (e.g. "Figure Ci-contre"), otherwise "center".
+- "headerBanner": If the page has a printed UNIVERSITY LOGO, circular emblem/seal, crest, or graphical Arabic/Tifinagh/French header banner, return its TIGHT bounding box covering ONLY the emblem + its companion university name text (excluding neighboring boxes or borders).
+- "figures": For EVERY printed physics diagram, vector drawing, coordinate system, curve, plot, histogram, circuit, or geometric shape on the page, return an entry in "figures":
+  - "id": unique id like "fig_1", "fig_2", "fig_3"
+  - "box_2d": [ymin, xmin, ymax, xmax] tightly framing ONLY the drawing + its axis labels, arrowheads, vector names, angles, and dashed guides. DO NOT clip adjacent prose lines or stray words (like "res i et j.") above/beside the drawing!
+  - "caption": ONLY include this if a separate caption line is printed OUTSIDE your box_2d crop. If the printed label (e.g. "Figure 1") is already inside the cropped image, OMIT "caption" so it is NEVER duplicated!
+  - "align": "right" if the drawing sits to the right of its exercise text on the paper, otherwise "center".
 
-OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands so the editor & exporters render sharply):
-- Top graphic logo/banner (when "headerBanner" is returned): \\logo{header}
-- Two-column plain-text institutional header (ONLY when there is NO graphical emblem/logo banner — just plain text in top-left and top-right corners): \\header{Left line 1 \\\\ Left line 2}{Right line 1 \\\\ Right line 2} — put this FIRST, before \\title{...}. Do NOT merge both corners into \\meta{...} or \\title{...}, and NEVER leave raw \\\\ inside \\meta{...}.
-- Document title (centered main sheet heading like "TD2: Algèbre II" or "TD: Mécanique du point– Série n° 1", only if printed on this page): \\title{...}
-- Single centered metadata line (ONLY if there is a single centered line with no emblem): \\meta{...}
-- Exercise heading: \\exercice{Exercice 1}{Optional title} (omit second braces if no title)
-- Other section heading: \\section*{...} or \\subsection*{...}
-- Numbered questions: start line with "1. ", "2. ", etc.
-- Sub-questions: start line with "(a) ", "(b) ", etc.
-- Inline mathematics: $...$
-- Display / centered equations: wrap on their own lines with $$ ... $$ (use \\begin{cases}...\\end{cases}, \\begin{pmatrix}...\\end{pmatrix}, \\begin{align*}...\\end{align*} inside $$ when appropriate; use \\mathrm{d}t, \\mathbb{R}, \\ge, \\le, \\sum, \\int, \\lim, \\dfrac / \\frac cleanly).
-- Tables (data tables, frequency tables, sign tables, variation tables): ALWAYS put each row on its own line inside \\begin{tabular}{colSpec} ... \\end{tabular}, with $...$ for math inside cells. Inspect EVERY visible vertical bar (|) and horizontal line (\\hline) carefully — if a vertical line separates column 1 and column 2, ALWAYS include | in colSpec (e.g. l|ccccc); if a horizontal line separates two rows, ALWAYS include \\hline between those rows. Never drop inner lines.
-- Figures / physics diagrams / curves / graphs: ALWAYS link them to the matching entry in "figures" using its id and alignment:
-  - For a centered figure: place \\begin{figure}[fig_1,center]{Exact caption if printed} where it appears on the page.
-  - For a right-side figure ("Figure Ci-contre") sitting beside questions: place \\begin{figure}[fig_1,right]{} RIGHT BEFORE the question lines it sits beside so it floats on the right! (Only include a caption if a caption is printed directly under the drawing.)
-  Example:
-  \\begin{figure}[fig_1,center]{FIGURE 1 – Cardioïde}
-  Brief factual description of the diagram visible on the photo.
-  \\end{figure}
-- Bottom footer line (if printed at the bottom edge with text on the left and a page number or short label on the right): ALWAYS emit \\footer{Left text}{Right text} at the end of "latex". NEVER emit raw \\hfill anywhere!
-- Remarks / definitions / theorems / hints boxed on the page: \\begin{remarque}{Remarque} ... \\end{remarque} (or definition, theoreme, proposition, indication, exemple).
-- Bullet lists: \\begin{itemize} \\item ... \\end{itemize}
-- Numbered lists: \\begin{enumerate} \\item ... \\end{enumerate}
-- Separate paragraphs with a single blank line.
-- Do NOT include \\documentclass, \\usepackage, \\begin{document}, or \\end{document}.
-- Do NOT wrap the output in markdown code fences.`;
+OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands):
+- Page border: If a printed rectangular frame/border surrounds the entire page, emit \\pageborder (or \\pageborder{double} if double-lined) as the VERY FIRST line.
+- Top header:
+  - Full-width centered graphic logo/banner: \\logo{header}
+  - Two-column header with text info box on the left AND graphic logo/banner on the right (common on exams!): \\header[box=dashed]{Matière : ... \\\\ Prof : ... \\\\ Filières : ... \\\\ Date : ...}{\\logo{header}} (use [box=solid] for a solid border box, or plain \\header{...}{...} when there is no box).
+  - Plain text two-column header (no logo): \\header{Left 1 \\\\ Left 2}{Right 1 \\\\ Right 2}
+  - NEVER stack a side-by-side header vertically, and NEVER retype text that is already inside a cropped \\logo{header}.
+- Title & subtitle: preserve exact original \\textbf{...}, \\textit{...}, and \\underline{...} nesting! Example: \\title{\\textbf{\\underline{Examen}}} and \\subtitle{\\textbf{\\textit{\\underline{Magnétostatique & Électrostatique}}}}. Only emit \\title if printed on this page.
+- Metadata / student fill-in line (e.g., "Nom : ..... Prénom : ....."): emit directly or in \\meta{...} preserving dots.
+- Exercise heading: \\exercice{Exercice 1}{Optional title} (omit second braces if none; preserve original casing like EXERCICE 1 : ... if printed).
+- Two-column body section (e.g. Q1–5 on left, Q6–10 on right): wrap inside
+  \\begin{columns}[rule]{2}
+  ...left column content...
+  \\columnbreak
+  ...right column content...
+  \\end{columns}
+  (Omit [rule] only if there is no vertical divider line between the columns.)
+- Checkboxes & multiple-choice options:
+  - NEVER put bullet points ("-" or "\\begin{itemize}") in front of checkboxes!
+  - For stacked checkbox options, emit each on its own line starting with: \\checkbox ...
+  - For side-by-side answer choices (2 or more columns on the same row), use:
+    \\begin{choices}[2]
+    \\item \\square Choice A
+    \\item \\square Choice B
+    \\item \\square Choice C
+    \\item \\square Choice D
+    \\end{choices}
+- Numbered questions: keep the exact printed prefix ("1. " or "1) "). Sub-questions: keep "(a) ", "a) ", or "a. ".
+- Inline math: $...$ ; Display math: $$ ... $$ (use \\begin{vmatrix}...\\end{vmatrix} for determinants, \\begin{pmatrix}...\\end{pmatrix} for matrices, \\begin{cases}...\\end{cases} for systems).
+- Full-width blank dotted answer lines: emit \\dottedlines{N} (where N is the number of blank dotted lines printed below an exercise).
+- Horizontal divider line across the page: emit \\hrule on its own line.
+- Tables: \\begin{tabular}{colSpec} ... \\end{tabular} keeping EVERY visible vertical bar (|) and horizontal line (\\hline).
+- Figures:
+  - Right-side figure beside exercise text: emit \\begin{figure}[fig_1,right]{} RIGHT BEFORE the exercise text/questions beside it. Leave braces {} EMPTY if the label is already inside the crop!
+  - Centered figure: \\begin{figure}[fig_1,center]{} (or {Caption} ONLY if printed outside the crop).
+- Bottom footer line:
+  - Double horizontal line above footer: \\footer[double]{Left text}{Right text}
+  - Single horizontal line above footer: \\footer[single]{Left text}{Right text}
+  - Plain footer: \\footer{Left text}{Right text}
+  - NEVER emit raw \\hfill anywhere!
+- Callouts / remarks: \\begin{remarque}{Remarque} ... \\end{remarque}
+- Lists (ONLY when the paper actually has bullets or numbers): \\begin{itemize} / \\begin{enumerate}
+- Separate paragraphs with a single blank line. Do NOT include \\documentclass, \\usepackage, \\begin{document}, \\end{document}, or markdown code fences.`;
 
-  const prompt = `Transcribe page ${params.pageNumber} of ${params.totalPages} faithfully into the JSON schema requested. If there is a university logo/banner at the top, return its tight box_2d in "headerBanner" and emit \\logo{header} (do not retype it with \\\\). If there are any physics diagrams, graphs, vectors, or curves, return their tight box_2d entries in "figures" and link them with \\begin{figure}[id,align]{Caption}. If there is a bottom footer line, emit \\footer{Left}{Right} (never raw \\hfill). Never guess unreadable parts (use [illisible]), keep suspected typos untouched in "latex" and report them in "warnings", and ignore fingers, shadows, background, and bleed-through.`;
+  const prompt = `Transcribe page ${params.pageNumber} of ${params.totalPages} as a faithful clean copy into the JSON schema. Preserve page border (\\pageborder), side-by-side header boxes and logos (\\header[box=dashed]{...}{\\logo{header}}), exact bold/italic/underline on title & subtitle, plain "&" (never "\\&"), multi-column sections with vertical divider (\\begin{columns}[rule]{2}...\\columnbreak...\\end{columns}), bullet-free checkboxes (\\checkbox or \\begin{choices}[2]), full-width dotted answer lines (\\dottedlines{N}), right-floated tight figure crops (no stray words and NO repeated caption text if the label is already inside the crop), and footer rules (\\footer[double]{Left}{Right}). Ignore shadows, fingers, desk background, and handwritten marks. Use [illisible] only for truly unreadable symbols.`;
 
   const rawJson = await callGeminiStructuredJson({
     apiKey: params.apiKey,
