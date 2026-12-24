@@ -118,6 +118,8 @@ export interface PageSource {
   errorCode?: string;
   /** Converted LaTeX-flavored editable source for this individual photo */
   latex?: string;
+  /** True when user manually edited this page's text in the Editor */
+  hasManualEdits?: boolean;
   /** Suspected typos kept as-is for user review */
   warnings: TypoWarning[];
   illegibleCount: number;
@@ -156,7 +158,13 @@ export type DocumentBlock =
   | { id: string; type: 'title'; content: string; subtitle?: string }
   | { id: string; type: 'subtitle'; content: string }
   | { id: string; type: 'meta'; content: string }
-  | { id: string; type: 'exercise'; label: string; title?: string; hasColon?: boolean }
+  | {
+      id: string;
+      type: 'exercise';
+      label: string;
+      title?: string;
+      hasColon?: boolean;
+    }
   | { id: string; type: 'heading'; level: 1 | 2 | 3; content: string }
   | { id: string; type: 'question'; label: string; content: string; rawPrefix?: string }
   | { id: string; type: 'subquestion'; label: string; content: string; rawPrefix?: string }

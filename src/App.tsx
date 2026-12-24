@@ -17,9 +17,17 @@ import {
   type TypoWarning,
 } from './core/documentModel';
 import { combinePageSources, countIllegibleMarkers } from './core/latexParser';
+import {
+  structuredLayoutToSource,
+  syncPagesFromCombinedSource,
+} from './core/structuredLayout';
 import { DEMO_DOCUMENT_SOURCE, DEMO_DOCUMENT_TITLE, DEMO_WARNINGS } from './core/demoData';
 import { documentRepo, settingsRepo } from './services/storage';
-import { convertPhotoPage, fetchAccessibleModels } from './services/api';
+import {
+  convertPhotoPage,
+  fetchAccessibleModels,
+  printDocumentViaTypst,
+} from './services/api';
 import {
   isSupportedImageFile,
   prepareImageForConversion,
@@ -27,30 +35,8 @@ import {
 } from './utils/imagePrep';
 import { cropAndEnhanceRegion } from './utils/imageCrop';
 
-const ASSETS_STORAGE_KEY = 'foliomath:assets:v1';
-
-function loadSavedAssets(): DocumentAssets {
-  try {
-    const raw = window.localStorage.getItem(ASSETS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as DocumentAssets) : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveAssetsBestEffort(assets: DocumentAssets): void {
-  try {
-    if (Object.keys(assets).length === 0) {
-      window.localStorage.removeItem(ASSETS_STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(ASSETS_STORAGE_KEY, JSON.stringify(assets));
-    }
-  } catch {
-    // Gracefully skip if cropped PNGs exceed browser localStorage quota
-  }
-}
+const DEFAULT_FALLBACK_MODEL = 'gemini-2.5-flash';
+const DEFAULT_CROP_PAD_PCT = 0.002;
 
 type MobileView = 'photos' | 'editor' | 'preview' | 'compare' | 'settings';
 
@@ -74,45 +60,62 @@ export default function App() {
   const [documentTitle, setDocumentTitle] = useState<string>('');
   const [combinedSource, setCombinedSource] = useState<string>('');
   const [warnings, setWarnings] = useState<TypoWarning[]>([]);
-  const [assets, setAssets] = useState<DocumentAssets>(() => loadSavedAssets());
+  const [assets, setAssets] = useState<DocumentAssets>({});
   const [isDemoLoaded, setIsDemoLoaded] = useState(false);
 
   const [showPreview, setShowPreview] = useState(true);
   const [splitWidthPx, setSplitWidthPx] = useState<number>(480);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
   const [autosaveStatus, setAutosaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
 
   const [uploadNotice, setUploadNotice] = useState('');
   const [globalError, setGlobalError] = useState('');
 
   const pagesRef = useRef<PageSource[]>([]);
   pagesRef.current = pages;
+  const combinedSourceRef = useRef<string>('');
+  combinedSourceRef.current = combinedSource;
   const splitContainerRef = useRef<HTMLDivElement>(null);
-  const didMountRef = useRef(false);
 
-  // Restore saved workspace source & warnings on first mount
+  // Restore full workspace (including uploaded photos, crops, assets, and edits) from IndexedDB
   useEffect(() => {
-    const saved = documentRepo.loadWorkspace();
-    if (saved) {
-      let restoredSource = saved.combinedSource;
-      if (/% --- Page [2-9]\d*:/.test(restoredSource)) {
-        restoredSource = restoredSource.replace(
-          /(\S[^\n]*\n\n)(% --- Page [2-9]\d*:[^\n]*---\n\\(?:logo|header)\{)/g,
-          (match, before: string, marker: string) =>
-            /\\(?:newpage|pagebreak)\s*$/.test(before) ? match : `${before}\\newpage\n\n${marker}`
-        );
-      }
-      setDocumentTitle(saved.documentTitle);
-      setCombinedSource(restoredSource);
-      setWarnings(saved.warnings);
-      setIsDemoLoaded(saved.isDemoLoaded);
-    }
+    let active = true;
+    documentRepo
+      .loadFullWorkspace()
+      .then((saved) => {
+        if (!active) return;
+        if (saved) {
+          let restoredSource = saved.combinedSource;
+          if (/% --- Page [2-9]\d*:/.test(restoredSource)) {
+            restoredSource = restoredSource.replace(
+              /(\S[^\n]*\n\n)(% --- Page [2-9]\d*:[^\n]*---\n\\(?:logo|header)\{)/g,
+              (match, before: string, marker: string) =>
+                /\\(?:newpage|pagebreak)\s*$/.test(before) ? match : `${before}\\newpage\n\n${marker}`
+            );
+          }
+          setDocumentTitle(saved.documentTitle);
+          setCombinedSource(restoredSource);
+          setWarnings(saved.warnings);
+          setIsDemoLoaded(saved.isDemoLoaded);
+          setAssets(saved.assets || {});
+          const restoredPages = Array.isArray(saved.pages) ? saved.pages : [];
+          setPages(restoredPages);
+          if (restoredPages.length > 0) {
+            setComparePageId(restoredPages[0].id);
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore IDB errors and fall back to fresh empty workspace
+      })
+      .finally(() => {
+        if (active) setWorkspaceHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
-
-  // Best-effort persistence for cropped logo & diagram PNGs
-  useEffect(() => {
-    saveAssetsBestEffort(assets);
-  }, [assets]);
 
   // Sync Tailwind v4 .dark class and UI font size class on <html>
   useEffect(() => {
@@ -131,25 +134,31 @@ export default function App() {
     settingsRepo.saveSettings(settings);
   }, [settings]);
 
-  // Persist workspace via repository with subtle visible autosave indicator
+  // Persist full workspace (pages, photos, crops, assets, source, warnings) in IndexedDB
   useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      return;
-    }
+    if (!workspaceHydrated) return;
     setAutosaveStatus('saving');
     const timer = window.setTimeout(() => {
-      documentRepo.saveWorkspace({
-        documentTitle,
-        combinedSource,
-        warnings,
-        isDemoLoaded,
-        updatedAt: new Date().toISOString(),
-      });
-      setAutosaveStatus('saved');
-    }, 280);
+      const syncedPages = syncPagesFromCombinedSource(pagesRef.current, combinedSource);
+      documentRepo
+        .saveFullWorkspace({
+          documentTitle,
+          combinedSource,
+          warnings,
+          isDemoLoaded,
+          pages: syncedPages,
+          assets,
+          updatedAt: new Date().toISOString(),
+        })
+        .catch(() => {
+          // Non-fatal: keep in-memory state working even if storage quota is full
+        })
+        .finally(() => {
+          setAutosaveStatus('saved');
+        });
+    }, 320);
     return () => window.clearTimeout(timer);
-  }, [documentTitle, combinedSource, warnings, isDemoLoaded]);
+  }, [workspaceHydrated, documentTitle, combinedSource, warnings, isDemoLoaded, pages, assets]);
 
   // Resizable split pane drag handlers (desktop)
   useEffect(() => {
@@ -289,11 +298,12 @@ export default function App() {
   const handleMovePage = useCallback(
     (id: string, direction: 'up' | 'down') => {
       setPages((prev) => {
-        const idx = prev.findIndex((p) => p.id === id);
+        const synced = syncPagesFromCombinedSource(prev, combinedSourceRef.current);
+        const idx = synced.findIndex((p) => p.id === id);
         if (idx === -1) return prev;
         const target = direction === 'up' ? idx - 1 : idx + 1;
-        if (target < 0 || target >= prev.length) return prev;
-        const copy = [...prev];
+        if (target < 0 || target >= synced.length) return synced;
+        const copy = [...synced];
         const [item] = copy.splice(idx, 1);
         copy.splice(target, 0, item);
         syncCombinedFromPages(copy);
@@ -316,7 +326,8 @@ export default function App() {
   const handleRemovePage = useCallback(
     (id: string) => {
       setPages((prev) => {
-        const removed = prev.find((p) => p.id === id);
+        const synced = syncPagesFromCombinedSource(prev, combinedSourceRef.current);
+        const removed = synced.find((p) => p.id === id);
         if (removed?.assetIds?.length) {
           setAssets((prevAssets) => {
             const copy = { ...prevAssets };
@@ -324,14 +335,19 @@ export default function App() {
             return copy;
           });
         }
-        const next = prev.filter((p) => p.id !== id);
+        const next = synced.filter((p) => p.id !== id);
         if (comparePageId === id) {
           setComparePageId(next[0]?.id || null);
         }
         if (cropModalPageId === id) {
           setCropModalPageId(null);
         }
-        syncCombinedFromPages(next);
+        if (next.length === 0) {
+          setCombinedSource('');
+          setWarnings([]);
+        } else {
+          syncCombinedFromPages(next);
+        }
         return next;
       });
     },
@@ -347,12 +363,14 @@ export default function App() {
     ) => {
       setAssets((prev) => ({ ...prev, [region.assetId]: croppedDataUrl }));
       setPages((prev) => {
-        const next = prev.map((p) => {
+        const synced = syncPagesFromCombinedSource(prev, combinedSourceRef.current);
+        const next = synced.map((p) => {
           if (p.id !== pageId) return p;
           const existing = p.detectedRegions || [];
-          const nextRegions = isNew || !existing.some((r) => r.id === region.id)
-            ? [...existing.filter((r) => r.id !== region.id), region]
-            : existing.map((r) => (r.id === region.id ? region : r));
+          const nextRegions =
+            isNew || !existing.some((r) => r.id === region.id)
+              ? [...existing.filter((r) => r.id !== region.id), region]
+              : existing.map((r) => (r.id === region.id ? region : r));
           const nextAssetIds = Array.from(new Set([...(p.assetIds || []), region.assetId]));
           let nextLatex = p.latex || '';
           if (region.kind === 'figure' && nextLatex) {
@@ -383,7 +401,8 @@ export default function App() {
   const handleDeleteCropRegion = useCallback(
     (pageId: string, regionId: string) => {
       setPages((prev) => {
-        const targetPage = prev.find((p) => p.id === pageId);
+        const synced = syncPagesFromCombinedSource(prev, combinedSourceRef.current);
+        const targetPage = synced.find((p) => p.id === pageId);
         const removedRegion = targetPage?.detectedRegions?.find((r) => r.id === regionId);
         if (removedRegion) {
           setAssets((prevAssets) => {
@@ -392,7 +411,7 @@ export default function App() {
             return copy;
           });
         }
-        const next = prev.map((p) => {
+        const next = synced.map((p) => {
           if (p.id !== pageId) return p;
           const nextRegions = (p.detectedRegions || []).filter((r) => r.id !== regionId);
           const nextAssetIds = removedRegion
@@ -428,10 +447,11 @@ export default function App() {
   const handleAddLatexReference = useCallback(
     (pageId: string, snippet: string) => {
       setPages((prev) => {
-        const next = prev.map((p) => {
+        const synced = syncPagesFromCombinedSource(prev, combinedSourceRef.current);
+        const next = synced.map((p) => {
           if (p.id !== pageId) return p;
           const base = p.latex?.trim() ? `${p.latex.trim()}\n\n` : '';
-          return { ...p, latex: `${base}${snippet}` };
+          return { ...p, latex: `${base}${snippet}`, hasManualEdits: true };
         });
         syncCombinedFromPages(next);
         return next;
@@ -448,7 +468,7 @@ export default function App() {
       overwriteTitle = false
     ): Promise<PageSource> => {
       const apiKey = settings.apiKey.trim();
-      const model = settings.selectedModel || models[0]?.id || 'gemini-helium';
+      const model = settings.selectedModel || models[0]?.id || DEFAULT_FALLBACK_MODEL;
 
       setPages((prev) =>
         prev.map((p) =>
@@ -474,7 +494,7 @@ export default function App() {
               ? {
                   ...p,
                   progress: 55,
-                  progressLabel: 'Transcribing text and formulas...',
+                  progressLabel: 'Transcribing layout and formulas...',
                 }
               : p
           )
@@ -502,11 +522,20 @@ export default function App() {
           },
         });
 
-        // Crop detected logo banner and physics/math figures from the exact rotated photo
-        let pageLatex = result.latex;
+        // Crop detected logo banner and physics/math figures tightly from the rotated photo
         const croppedMap: DocumentAssets = {};
         const newAssetIds: string[] = [];
         const detectedRegions: DetectedRegionItem[] = [];
+        let logoAssetId: string | undefined;
+        const figureIdMap = new Map<
+          string,
+          { assetId: string; align: 'center' | 'right'; caption?: string }
+        >();
+        const orderedAssets: Array<{
+          assetId: string;
+          align: 'center' | 'right';
+          caption?: string;
+        }> = [];
 
         if (result.headerBanner?.box_2d || (result.figures && result.figures.length > 0)) {
           setPages((prev) =>
@@ -526,10 +555,10 @@ export default function App() {
           const logoCrop = await cropAndEnhanceRegion(
             prepared.dataUrl,
             result.headerBanner.box_2d,
-            { padPct: 0.015, maxEdge: 1200, enhance: true }
+            { padPct: DEFAULT_CROP_PAD_PCT, maxEdge: 1200, enhance: true }
           );
           if (logoCrop) {
-            const logoAssetId = `${page.id}_logo`;
+            logoAssetId = `${page.id}_logo`;
             croppedMap[logoAssetId] = logoCrop.dataUrl;
             newAssetIds.push(logoAssetId);
             detectedRegions.push({
@@ -540,23 +569,15 @@ export default function App() {
               align: 'right',
               enhance: true,
             });
-            if (/\\logo\{[^}]*\}/.test(pageLatex)) {
-              pageLatex = pageLatex.replace(/\\logo\{[^}]*\}/, `\\logo{${logoAssetId}}`);
-            } else {
-              pageLatex = `\\logo{${logoAssetId}}\n\n${pageLatex}`;
-            }
           }
         }
 
         if (result.figures && result.figures.length > 0) {
           const detectedFigures = result.figures;
-          const figureIdMap = new Map<string, { assetId: string; align: 'center' | 'right' }>();
-          const orderedAssets: Array<{ assetId: string; align: 'center' | 'right'; caption?: string }> = [];
-
           for (let fi = 0; fi < detectedFigures.length; fi += 1) {
             const fig: (typeof detectedFigures)[number] = detectedFigures[fi];
             const figCrop = await cropAndEnhanceRegion(prepared.dataUrl, fig.box_2d, {
-              padPct: 0.012,
+              padPct: DEFAULT_CROP_PAD_PCT,
               maxEdge: 1000,
               enhance: true,
             });
@@ -582,46 +603,68 @@ export default function App() {
             figureIdMap.set(rawId, entry);
             orderedAssets.push(entry);
           }
+        }
 
-          // Rewrite \begin{figure}[id,align] tags to page-scoped asset IDs so multi-page docs never collide
-          let seqCursor = 0;
-          const usedAssets = new Set<string>();
-          pageLatex = pageLatex.replace(
-            /\\begin\{(figure\*?|graph|diagram)\}(?:\[([^\]]*)\])?/gi,
-            (match, envName: string, optRaw?: string) => {
-              let matched: { assetId: string; align: 'center' | 'right' } | undefined;
-              let explicitAlign: 'center' | 'right' | undefined;
-              if (optRaw) {
-                const toks = optRaw
-                  .split(',')
-                  .map((t) => t.trim())
-                  .filter(Boolean);
-                for (const tok of toks) {
-                  const low = tok.toLowerCase();
-                  if (low === 'right' || low === 'r' || low === 'ci-contre') {
-                    explicitAlign = 'right';
-                  } else if (low === 'center' || low === 'centered' || low === 'c') {
-                    explicitAlign = 'center';
-                  } else if (figureIdMap.has(tok)) {
-                    matched = figureIdMap.get(tok);
+        // Convert structured layout blocks to canonical editable source (fallback to latex if returned)
+        let pageLatex = '';
+        if (result.layout?.blocks?.length) {
+          pageLatex = structuredLayoutToSource(result.layout, {
+            logoAssetId,
+            figureIdMap,
+            orderedFigures: orderedAssets,
+          });
+        } else {
+          pageLatex = result.latex || '';
+          if (logoAssetId) {
+            if (/\\logo\{[^}]*\}/.test(pageLatex)) {
+              pageLatex = pageLatex.replace(/\\logo\{[^}]*\}/, `\\logo{${logoAssetId}}`);
+            } else {
+              pageLatex = `\\logo{${logoAssetId}}\n\n${pageLatex}`;
+            }
+          }
+          if (orderedAssets.length > 0) {
+            let seqCursor = 0;
+            const usedAssets = new Set<string>();
+            pageLatex = pageLatex.replace(
+              /\\begin\{(figure\*?|graph|diagram)\}(?:\[([^\]]*)\])?/gi,
+              (match, envName: string, optRaw?: string) => {
+                let matched: { assetId: string; align: 'center' | 'right' } | undefined;
+                let explicitAlign: 'center' | 'right' | undefined;
+                if (optRaw) {
+                  const toks = optRaw
+                    .split(',')
+                    .map((t) => t.trim())
+                    .filter(Boolean);
+                  for (const tok of toks) {
+                    const low = tok.toLowerCase();
+                    if (low === 'right' || low === 'r' || low === 'ci-contre') {
+                      explicitAlign = 'right';
+                    } else if (low === 'center' || low === 'centered' || low === 'c') {
+                      explicitAlign = 'center';
+                    } else if (figureIdMap.has(tok)) {
+                      matched = figureIdMap.get(tok);
+                    }
                   }
                 }
-              }
-              if (!matched) {
-                while (seqCursor < orderedAssets.length && usedAssets.has(orderedAssets[seqCursor].assetId)) {
-                  seqCursor += 1;
+                if (!matched) {
+                  while (
+                    seqCursor < orderedAssets.length &&
+                    usedAssets.has(orderedAssets[seqCursor].assetId)
+                  ) {
+                    seqCursor += 1;
+                  }
+                  if (seqCursor < orderedAssets.length) {
+                    matched = orderedAssets[seqCursor];
+                    seqCursor += 1;
+                  }
                 }
-                if (seqCursor < orderedAssets.length) {
-                  matched = orderedAssets[seqCursor];
-                  seqCursor += 1;
-                }
+                if (!matched) return match;
+                usedAssets.add(matched.assetId);
+                const finalAlign = explicitAlign || matched.align || 'center';
+                return `\\begin{${envName}}[${matched.assetId},${finalAlign}]`;
               }
-              if (!matched) return match;
-              usedAssets.add(matched.assetId);
-              const finalAlign = explicitAlign || matched.align || 'center';
-              return `\\begin{${envName}}[${matched.assetId},${finalAlign}]`;
-            }
-          );
+            );
+          }
         }
 
         // Update asset dictionary (removing stale crops from a previous run of this same page)
@@ -655,6 +698,7 @@ export default function App() {
           detectedRegions,
           errorMessage: undefined,
           errorCode: undefined,
+          hasManualEdits: false,
           convertedAt: new Date().toISOString(),
         };
 
@@ -740,7 +784,10 @@ export default function App() {
       return;
     }
 
-    const currentPages = pagesRef.current;
+    const currentPages = syncPagesFromCombinedSource(
+      pagesRef.current,
+      combinedSourceRef.current
+    );
     const pendingIndices = currentPages
       .map((p, i) => (p.status === 'idle' || p.status === 'error' ? i : -1))
       .filter((i) => i !== -1);
@@ -748,8 +795,8 @@ export default function App() {
     if (pendingIndices.length === 0) return;
 
     setIsConverting(true);
-    setPages((prev) =>
-      prev.map((p) =>
+    setPages(
+      currentPages.map((p) =>
         p.status === 'idle' || p.status === 'error'
           ? {
               ...p,
@@ -787,7 +834,10 @@ export default function App() {
         return;
       }
 
-      const currentPages = pagesRef.current;
+      const currentPages = syncPagesFromCombinedSource(
+        pagesRef.current,
+        combinedSourceRef.current
+      );
       const idx = currentPages.findIndex((p) => p.id === pageId);
       if (idx === -1) return;
 
@@ -818,8 +868,11 @@ export default function App() {
     setCombinedSource('');
     setWarnings([]);
     setAssets({});
+    setPages([]);
+    setComparePageId(null);
+    setCropModalPageId(null);
     setIsDemoLoaded(false);
-    documentRepo.clearWorkspace();
+    void documentRepo.clearFullWorkspace();
   }, []);
 
   const handleDismissWarning = useCallback((id: string) => {
@@ -868,7 +921,21 @@ export default function App() {
         warningsCount={activeWarningsCount}
         photoCount={pages.length}
         onDownloadError={(msg) => setGlobalError(msg)}
-        onPrint={() => window.print()}
+        onPrint={() => {
+          setGlobalError('');
+          void printDocumentViaTypst({
+            source: combinedSource,
+            style: activeStyle,
+            assets,
+            applyStyleExample: settings.applyStyleExample,
+            autoFitOnePage: settings.autoFitOnePage,
+            embedCrops: settings.exportEmbedCrops,
+          }).catch((err) => {
+            setGlobalError(
+              err instanceof Error ? err.message : 'Failed to prepare Typst PDF for printing.'
+            );
+          });
+        }}
       />
 
       {globalError && (

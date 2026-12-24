@@ -508,7 +508,7 @@ export async function generateDocxBlobBrowser(params: {
             new Paragraph({
               spacing: { before: 40, after: 60, line: lineTwips },
               children: [
-                new TextRun({ text: `${label} `, font: fontName, size: sizeHalfPt, bold: true, color: accentHex }),
+                new TextRun({ text: `${label.replace(/\\&/g, '&')} `, font: fontName, size: sizeHalfPt, bold: true, color: accentHex }),
                 ...buildInlineRuns(parseInlineSegments(block.content), fontName, sizeHalfPt, '141414'),
               ],
             })
@@ -523,7 +523,7 @@ export async function generateDocxBlobBrowser(params: {
               indent: { left: 280 },
               spacing: { before: 30, after: 50, line: lineTwips },
               children: [
-                new TextRun({ text: `${label} `, font: fontName, size: sizeHalfPt, bold: true, color: '141414' }),
+                new TextRun({ text: `${label.replace(/\\&/g, '&')} `, font: fontName, size: sizeHalfPt, bold: true, color: '141414' }),
                 ...buildInlineRuns(parseInlineSegments(block.content), fontName, sizeHalfPt, '141414'),
               ],
             })
@@ -694,7 +694,7 @@ export async function generateDocxBlobBrowser(params: {
                 right: { style: BorderStyle.SINGLE, size: 4, color: 'C8C8C4', space: 8 },
               },
               children: [
-                new TextRun({ text: `${block.label}. `, font: fontName, size: sizeHalfPt, bold: true, color: accentHex }),
+                new TextRun({ text: `${block.label.replace(/\\&/g, '&')}. `, font: fontName, size: sizeHalfPt, bold: true, color: accentHex }),
                 ...buildInlineRuns(parseInlineSegments(block.content), fontName, sizeHalfPt, '141414'),
               ],
             })
@@ -841,7 +841,7 @@ export async function generateDocxBlobBrowser(params: {
                     children: [
                       new Paragraph({
                         alignment: AlignmentType.LEFT,
-                        children: [new TextRun({ text: ftr.left, font: fontName, size: 18, color: '222222' })],
+                        children: buildInlineRuns(parseInlineSegments(ftr.left), fontName, 18, '222222'),
                       }),
                     ],
                   }),
@@ -851,14 +851,16 @@ export async function generateDocxBlobBrowser(params: {
                     children: [
                       new Paragraph({
                         alignment: AlignmentType.RIGHT,
-                        children: [
-                          new TextRun({
-                            children: rightIsNum ? [PageNumber.CURRENT] : [ftr.right],
-                            font: fontName,
-                            size: 18,
-                            color: '222222',
-                          }),
-                        ],
+                        children: rightIsNum
+                          ? [
+                              new TextRun({
+                                children: [PageNumber.CURRENT],
+                                font: fontName,
+                                size: 18,
+                                color: '222222',
+                              }),
+                            ]
+                          : buildInlineRuns(parseInlineSegments(ftr.right), fontName, 18, '222222'),
                       }),
                     ],
                   }),
@@ -886,10 +888,12 @@ export async function generateDocxBlobBrowser(params: {
     ? style.marginsMm
     : { top: 12, right: 12, bottom: 13, left: 12 };
 
+  const effectiveFontSize = applyStyleExample ? style.fontSizePt : 10.2;
+  const effectiveLineHeight = applyStyleExample ? style.lineHeight : 1.32;
   const sections = [];
   for (const page of pages) {
-    const sizeHalfPt = Math.max(15, Math.round(style.fontSizePt * page.fitScale * 2));
-    const lineTwips = Math.round(style.lineHeight * 185);
+    const sizeHalfPt = Math.max(15, Math.round(effectiveFontSize * page.fitScale * 2));
+    const lineTwips = Math.round(effectiveLineHeight * 185);
     const ftr = page.blocks.find(
       (b): b is Extract<DocumentBlock, { type: 'footerBlock' }> => b.type === 'footerBlock'
     );

@@ -12,6 +12,9 @@
     "test": "tsx --test src/core/core.test.ts"
   },
   "dependencies": {
+    "@myriaddreamin/typst-ts-renderer": "^0.7.0",
+    "@myriaddreamin/typst-ts-web-compiler": "^0.7.0",
+    "@myriaddreamin/typst.ts": "^0.7.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/katex": "^0.16.8",
     "@vitejs/plugin-react": "^6.1.1",
@@ -25,6 +28,7 @@
     "react-dom": "^19.0.1",
     "svg2pdf.js": "^2.10.0",
     "temml": "^0.14.1",
+    "tex2typst": "^0.6.2",
     "vite": "^8.3.0"
   },
   "devDependencies": {

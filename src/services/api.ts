@@ -1,4 +1,5 @@
 import type { DocumentAssets, GeminiModelInfo, StyleProfile } from '../core/documentModel';
+import type { StructuredPageLayout } from '../core/structuredLayout';
 import { exportToLatex } from '../core/texExporter';
 import {
   type DetectedFigureRegion,
@@ -10,6 +11,7 @@ import {
 } from './geminiBrowser';
 import { generateDocxBlobBrowser } from './exporters/docxBrowserExporter';
 import { generatePdfBlobBrowser } from './exporters/pdfBrowserExporter';
+import { printTypstPdf } from './typstEngine';
 
 export { GeminiClientError as ApiError };
 
@@ -71,13 +73,32 @@ export async function convertPhotoPage(params: {
   totalPages: number;
   onRetry?: (attempt: number, maxAttempts: number, status: number) => void;
 }): Promise<{
-  latex: string;
+  latex?: string;
+  layout?: StructuredPageLayout;
   warnings: Array<{ excerpt: string; note: string }>;
   detectedTitle?: string;
   headerBanner?: DetectedHeaderBanner;
   figures?: DetectedFigureRegion[];
 }> {
   return transcribePageImageBrowser(params);
+}
+
+export async function printDocumentViaTypst(params: {
+  source: string;
+  style: StyleProfile;
+  assets?: DocumentAssets;
+  applyStyleExample?: boolean;
+  autoFitOnePage?: boolean;
+  embedCrops?: boolean;
+}): Promise<void> {
+  const activeAssets = params.embedCrops === false ? undefined : params.assets;
+  await printTypstPdf({
+    source: params.source,
+    style: params.style,
+    assets: activeAssets,
+    applyStyleExample: params.applyStyleExample,
+    autoFitOnePage: params.autoFitOnePage,
+  });
 }
 
 export async function downloadDocumentFile(params: {

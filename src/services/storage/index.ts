@@ -1,13 +1,10 @@
-import {
-  LocalStorageDocumentRepository,
-  LocalStorageSettingsRepository,
-} from './localStorageRepo';
-import type { DocumentRepository, SettingsRepository } from './types';
+import { IndexedDbDocumentRepository } from './indexedDbRepo';
+import { LocalStorageSettingsRepository } from './localStorageRepo';
+import type { RichDocumentRepository, SettingsRepository } from './types';
 
 /**
- * Single repository provider.
- * When adding a hosted database later (PostgreSQL, Supabase, Firebase, etc.),
- * swap these instances with your remote adapter implementations.
+ * Default client-side repositories (localStorage for small settings,
+ * IndexedDB for photos, crops, assets, and workspace documents).
  */
 export const settingsRepo: SettingsRepository = new LocalStorageSettingsRepository();
-export const documentRepo: DocumentRepository = new LocalStorageDocumentRepository();
+export const documentRepo: RichDocumentRepository = new IndexedDbDocumentRepository();

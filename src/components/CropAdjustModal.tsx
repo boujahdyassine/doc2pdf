@@ -177,7 +177,7 @@ export function CropAdjustModal({
   const handleAddRegion = (kind: 'figure' | 'header') => {
     const existingCount = regions.filter((r) => r.kind === kind).length + 1;
     const id = kind === 'header' ? 'header' : `fig_${Date.now().toString(36).slice(-4)}_${existingCount}`;
-    const assetId = `${page.id.slice(0, 8)}_${id}`;
+    const assetId = `${page.id}_${id}`;
     const box: Box2d = kind === 'header' ? [40, 500, 150, 920] : [260, 520, 480, 920];
     const newReg: DetectedRegionItem = {
       id,
@@ -228,6 +228,13 @@ export function CropAdjustModal({
         if (!res) continue;
         const isNew = !(page.detectedRegions || []).some((r) => r.id === region.id);
         onSaveRegion(page.id, { ...region, enhance }, res.dataUrl, isNew);
+        if (isNew && onAddLatexReference) {
+          const snippet =
+            region.kind === 'header'
+              ? `\\logo{${region.assetId}}`
+              : `\\begin{figure}[${region.assetId},${region.align}]{}\n\\end{figure}`;
+          onAddLatexReference(page.id, snippet);
+        }
       }
       onClose();
     } finally {

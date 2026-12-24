@@ -229,19 +229,29 @@ export function exportToLatex(
   useStyleOverride = false
 ): string {
   const blocks = parseDocumentSource(source);
-  const accentHex = style.accentColor.replace('#', '').toUpperCase() || '141414';
+  const effAccent = useStyleOverride ? style.accentColor : '#141414';
+  const effFontSizePt = useStyleOverride ? style.fontSizePt : 10.5;
+  const effLineHeight = useStyleOverride ? style.lineHeight : 1.32;
+  const effMargins = useStyleOverride
+    ? style.marginsMm
+    : { top: 12, right: 12, bottom: 13, left: 12 };
+  const effFontFamily = useStyleOverride ? style.fontFamily : 'serif';
+  const effShowPageNumbers = useStyleOverride ? style.showPageNumbers : false;
+  const effMathAlign = useStyleOverride ? style.displayMathAlignment : 'center';
+
+  const accentHex = effAccent.replace('#', '').toUpperCase() || '141414';
   const fontSize = [10, 11, 12].reduce((prev, curr) =>
-    Math.abs(curr - style.fontSizePt) < Math.abs(prev - style.fontSizePt) ? curr : prev
+    Math.abs(curr - effFontSizePt) < Math.abs(prev - effFontSizePt) ? curr : prev
   );
 
   const fontSetup =
-    style.fontFamily === 'sans'
+    effFontFamily === 'sans'
       ? '\\usepackage{helvet}\n\\renewcommand{\\familydefault}{\\sfdefault}'
       : '\\usepackage{lmodern}';
 
-  const pageStyle = style.showPageNumbers ? '\\pagestyle{plain}' : '\\pagestyle{empty}';
+  const pageStyle = effShowPageNumbers ? '\\pagestyle{plain}' : '\\pagestyle{empty}';
   const columnsOpt = style.columns === 2 && useStyleOverride ? ',twocolumn' : '';
-  const fleqnOpt = style.displayMathAlignment === 'left-indent' ? ',fleqn' : '';
+  const fleqnOpt = effMathAlign === 'left-indent' ? ',fleqn' : '';
 
   const needsGraphicx = blocks.some(
     (b) =>
@@ -272,16 +282,16 @@ ${fontSetup}
 
 \\geometry{
   a4paper,
-  top=${style.marginsMm.top}mm,
-  right=${style.marginsMm.right}mm,
-  bottom=${style.marginsMm.bottom}mm,
-  left=${style.marginsMm.left}mm
+  top=${effMargins.top}mm,
+  right=${effMargins.right}mm,
+  bottom=${effMargins.bottom}mm,
+  left=${effMargins.left}mm
 }
 
 \\definecolor{accent}{HTML}{${accentHex}}
 \\definecolor{illisible}{HTML}{8B2635}
 
-\\setstretch{${(style.lineHeight / 1.2).toFixed(2)}}
+\\setstretch{${(effLineHeight / 1.2).toFixed(2)}}
 \\setlength{\\parindent}{0pt}
 \\setlength{\\parskip}{0.35em}
 ${pageStyle}

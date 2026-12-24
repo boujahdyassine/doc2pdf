@@ -383,4 +383,165 @@ test('formatQuestionLabel preserves rawPrefix when photo decides layout', async 
   assert.equal(formatQuestionLabel('1', DEFAULT_STYLE_PROFILE, '1)', true), '1.');
 });
 
+test('structuredLayoutToSource produces clean editable source with plain & and scoped figures', async () => {
+  const { structuredLayoutToSource, unescapeTextPunctuation } = await import('./structuredLayout');
+  assert.equal(unescapeTextPunctuation('Magnétostatique \\& Électrostatique'), 'Magnétostatique & Électrostatique');
 
+  const figMap = new Map([
+    ['fig_1', { assetId: 'p1_fig_1', align: 'right' as const }],
+  ]);
+  const src = structuredLayoutToSource(
+    {
+      blocks: [
+        { type: 'pageBorder', style: 'solid' },
+        {
+          type: 'header',
+          leftBox: 'dashed',
+          leftLines: ['Matière : Magnétostatique \\& Électrostatique', 'Prof : A. Hamine'],
+          rightLogo: true,
+        },
+        { type: 'title', text: 'Examen', bold: true, underline: true },
+        { type: 'subtitle', text: 'Magnétostatique \\& électrostatique', bold: true, italic: true, underline: true },
+        {
+          type: 'exercise',
+          label: 'Exercice 1 :',
+          figureId: 'fig_1',
+          figureAlign: 'right',
+          content: [{ type: 'paragraph', text: 'On considère un fil infini.' }],
+        },
+        { type: 'footer', rule: 'single', leftText: 'A.U : 2023-2024', rightText: 'Page 1' },
+      ],
+    },
+    {
+      logoAssetId: 'p1_logo',
+      figureIdMap: figMap,
+      orderedFigures: [{ assetId: 'p1_fig_1', align: 'right' }],
+    }
+  );
+
+  assert.ok(src.includes('\\pageborder'));
+  assert.ok(src.includes('\\logo{p1_logo}'));
+  assert.ok(src.includes('Matière : Magnétostatique & Électrostatique'));
+  assert.ok(!src.includes('\\&'), 'Plain text must not contain literal \\&');
+  assert.ok(src.includes('\\begin{figure}[p1_fig_1,right]'));
+  assert.ok(src.includes('\\footer[single]{A.U : 2023-2024}{Page 1}'));
+});
+
+test('syncPagesFromCombinedSource preserves manual edits across reorder and delete', async () => {
+  const { parsePageSections, syncPagesFromCombinedSource } = await import('./structuredLayout');
+  const pages = [
+    {
+      id: 'p1',
+      fileName: 'algebra.jpg',
+      mimeType: 'image/jpeg',
+      previewUrl: '',
+      dataUrl: '',
+      rotation: 0 as const,
+      status: 'done' as const,
+      progress: 100,
+      warnings: [],
+      illegibleCount: 0,
+      latex: 'Original page 1',
+    },
+    {
+      id: 'p2',
+      fileName: 'physics.jpg',
+      mimeType: 'image/jpeg',
+      previewUrl: '',
+      dataUrl: '',
+      rotation: 0 as const,
+      status: 'done' as const,
+      progress: 100,
+      warnings: [],
+      illegibleCount: 0,
+      latex: 'Original page 2',
+    },
+  ];
+  const editedCombined = `% --- Page 1: algebra.jpg ---
+Manually edited page 1
+\\newpage
+
+% --- Page 2: physics.jpg ---
+Original page 2`;
+
+  const parsed = parsePageSections(editedCombined);
+  assert.equal(parsed.length, 2);
+  const synced = syncPagesFromCombinedSource(pages, editedCombined);
+  assert.equal(synced[0].latex, 'Manually edited page 1');
+  assert.equal(synced[0].hasManualEdits, true);
+  assert.equal(synced[1].latex, 'Original page 2');
+  assert.ok(!synced[1].hasManualEdits);
+});
+
+test('generateTypstDocument renders Algebra 2 and Physics exam blocks without raw \\& or bulleted checkboxes', async () => {
+  const { generateTypstDocument, latexMathToTypst } = await import('./typstGenerator');
+  const tinyPng =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+  const detTypst = latexMathToTypst('\\begin{vmatrix} 2 & -1 \\\\ 3 & 4 \\end{vmatrix}');
+  assert.ok(detTypst.includes('mat('));
+  assert.ok(detTypst.includes('delim: "|"'));
+
+  const transTypst = latexMathToTypst('\\det({^t}(A)) = \\det(A^{-1})');
+  assert.ok(!transTypst.includes('#none^t'), 'Transpose should avoid #none^t syntax error');
+
+  const physicsSrc = `\\pageborder
+\\header[box=dashed]{Matière : Magnétostatique \\& Électrostatique \\\\ Prof : A. Hamine}{\\logo{p1_logo}}
+\\title{\\underline{\\textbf{Examen}}}
+\\subtitle{\\underline{\\textbf{\\textit{Magnétostatique \\& électrostatique}}}}
+\\begin{figure}[p1_fig_1,right]{}
+\\end{figure}
+\\exercice{Exercice 1 :}
+Calculer $\\vec{E}(x)$.
+\\footer[single]{A.U : 2023-2024}{Page 1}`;
+
+  const algebraSrc = `\\header{Université Ibn Zohr \\\\ Faculté Polydisciplinaire-Taroudant}{Semestre 2 : (SN/2023-2024) \\\\ Examen : Algèbre 2}
+\\begin{columns}[rule]{2}
+1. Question 1
+\\begin{choices}[2]
+\\item \\square $0$
+\\item \\square $6$
+\\end{choices}
+\\columnbreak
+6. Question 6
+\\end{columns}
+\\divider
+\\exercice{EXERCICE 1 :}{Calculer le déterminant suivant :}
+$$\\begin{vmatrix} 2 & -1 \\\\ 3 & 4 \\end{vmatrix} = \\ldots$$
+\\dottedlines{4}`;
+
+  const combined = `% --- Page 1: algebra.jpg ---\n${algebraSrc}\n\\newpage\n\n% --- Page 2: physics.jpg ---\n${physicsSrc}`;
+  const out = generateTypstDocument({
+    source: combined,
+    style: DEFAULT_STYLE_PROFILE,
+    assets: { p1_logo: tinyPng, p1_fig_1: tinyPng },
+    applyStyleExample: false,
+    autoFitOnePage: true,
+  });
+
+  assert.equal(out.pageCount, 2);
+  assert.ok(out.typstSource.includes('fit-a4-page'));
+  assert.ok(out.typstSource.includes('#pagebreak()'));
+  assert.ok(out.typstSource.includes('Magnétostatique & Électrostatique'));
+  assert.ok(!out.typstSource.includes('\\&'), 'Generated Typst must not leak \\&');
+  assert.ok(out.typstSource.includes('stroke: (dash: "dashed"'));
+  assert.ok(out.typstSource.includes('grid.vline'));
+  assert.equal(out.assets.length, 2);
+});
+
+test('choiceGrid without \\square keeps checkbox false and dense photo page stays 1 A4 page', () => {
+  const noCheckbox = parseDocumentSource(`\\begin{choices}[2]
+\\item A
+\\item B
+\\end{choices}`);
+  const cg = noCheckbox.find((b) => b.type === 'choiceGrid');
+  assert.ok(cg && cg.type === 'choiceGrid');
+  if (cg && cg.type === 'choiceGrid') {
+    assert.equal(cg.checkbox, false);
+  }
+
+  const veryDense = Array.from({ length: 120 }, (_, i) => `${i + 1}. Question dense ${i + 1}`).join('\n');
+  const blocks = parseDocumentSource(veryDense);
+  const pages = paginateBlocks(blocks, DEFAULT_STYLE_PROFILE, true);
+  assert.equal(pages.length, 1, '1 photo must strictly stay on 1 A4 page when autoFitOnePage is enabled');
+});

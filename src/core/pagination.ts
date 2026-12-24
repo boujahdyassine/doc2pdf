@@ -185,7 +185,6 @@ export function paginateBlocks(
     return [{ pageNumber: 1, blocks: [], fitScale: 1, hasPageBorder: false }];
   }
 
-  const hasExplicitBreaks = blocks.some((b) => b.type === 'pageBreak');
   const buildPage = (pageBlocks: DocumentBlock[], pageNumber: number): PaginatedPage => {
     const borderBlk = pageBlocks.find(
       (b): b is Extract<DocumentBlock, { type: 'pageBorder' }> => b.type === 'pageBorder'
@@ -218,13 +217,7 @@ export function paginateBlocks(
     if (nonEmpty.length === 0) {
       return [{ pageNumber: 1, blocks: [], fitScale: 1, hasPageBorder: false }];
     }
-    // Only skip auto-overflow split when explicit page breaks exist OR content fits within reasonable scale
-    const allReasonable = nonEmpty.every(
-      (p) => computePageFitScale(p, style, true).estimatedHeightMm <= 460
-    );
-    if (hasExplicitBreaks || allReasonable) {
-      return nonEmpty.map((p, idx) => buildPage(p, idx + 1));
-    }
+    return nonEmpty.map((p, idx) => buildPage(p, idx + 1));
   }
 
   // Fallback automatic pagination for very long un-broken pasted documents

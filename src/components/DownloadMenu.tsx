@@ -165,7 +165,7 @@ export function DownloadMenu({
                 Print / Save as PDF
               </div>
               <div className="text-xs text-stone-500 dark:text-stone-400">
-                Uses browser print with KaTeX fonts
+                Prints the exact Typst-compiled A4 PDF
               </div>
             </div>
           </button>

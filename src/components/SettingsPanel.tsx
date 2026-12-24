@@ -133,7 +133,7 @@ export function SettingsPanel({
 
       const extracted: StyleProfile = await extractStyleProfile({
         apiKey: settings.apiKey,
-        model: settings.selectedModel || models[0]?.id || 'gemini-helium',
+        model: settings.selectedModel || models[0]?.id || 'gemini-2.5-flash',
         base64Data: base64,
         mimeType: file.name.toLowerCase().endsWith('.pdf')
           ? 'application/pdf'
@@ -172,7 +172,7 @@ export function SettingsPanel({
       const { base64, mimeType } = dataUrlToBase64(settings.styleExampleDataUrl);
       const extracted = await extractStyleProfile({
         apiKey: settings.apiKey,
-        model: settings.selectedModel || models[0]?.id || 'gemini-helium',
+        model: settings.selectedModel || models[0]?.id || 'gemini-2.5-flash',
         base64Data: base64,
         mimeType: settings.styleExampleMimeType || mimeType || 'image/jpeg',
         fileName: settings.styleExampleName || 'style-example',
@@ -356,6 +356,9 @@ export function SettingsPanel({
                   ? models.find((m) => m.id === settings.selectedModel)?.tierNote ||
                     models[0]?.tierNote
                   : 'Google’s model list API does not indicate whether a model is free or paid for your key. Check Google AI Studio pricing if you hit quota limits.'}
+              </p>
+              <p className="mt-2 rounded border border-stone-200 dark:border-zinc-800 bg-stone-50 dark:bg-zinc-900/60 px-3 py-2 text-xs text-stone-600 dark:text-stone-400">
+                To run a real Gemini test: paste your key above, click <strong>Test key</strong>, pick a vision model, then upload your exam photo(s) in <strong>Photos</strong> and click <strong>Convert</strong>. Your key never leaves this browser.
               </p>
             </div>
           </div>

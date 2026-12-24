@@ -4,6 +4,10 @@ import {
   type StyleProfile,
 } from '../core/documentModel';
 import { filterAndRankImageModels } from '../core/modelFilter';
+import {
+  STRUCTURED_TRANSCRIPTION_SCHEMA,
+  type StructuredPageLayout,
+} from '../core/structuredLayout';
 
 export type GeminiErrorCode =
   | 'MISSING_KEY'
@@ -581,77 +585,57 @@ export async function transcribePageImageBrowser(params: {
   totalPages: number;
   onRetry?: (attempt: number, maxAttempts: number, status: number) => void;
 }): Promise<{
-  latex: string;
+  latex?: string;
+  layout?: StructuredPageLayout;
   warnings: Array<{ excerpt: string; note: string }>;
   detectedTitle?: string;
   headerBanner?: DetectedHeaderBanner;
   figures?: DetectedFigureRegion[];
 }> {
-  const systemInstruction = `You are a meticulous mathematical and physics transcriptionist converting a smartphone photo of a printed page into clean, structured LaTeX-flavored text. The goal is a CLEAN, FAITHFUL COPY of this exact page: same layout, same positions, same columns, same boxes, same borders, same alignment, same bold/italic/underline, without shadows, fingers, desk background, or handwritten marks.
+  const systemInstruction = `You are a meticulous mathematical and physics document analyzer converting a smartphone photo of a printed exam/exercise sheet into STRUCTURED LAYOUT BLOCKS (JSON). Our software turns your blocks directly into Typst PDF, Word, and LaTeX.
 
-STRICT CONVERSION RULES (MANDATORY):
-1. Transcribe EXACTLY what is printed on the foreground page, in the ORIGINAL language (typically French).
-2. The PHOTO decides the layout. Never apply formatting from another document and NEVER invent or borrow a title from another sheet.
-3. DO NOT translate, solve, complete, simplify, correct, summarize, or add bullets, captions, or ANY text that is not printed on the paper.
-4. Write ampersands as plain "&" (NEVER "\\&") inside text/titles/headers/subtitles.
-5. COMPLETELY IGNORE fingers, hands, desk/table background, shadows, folds, handwritten pen marks/scribbles/answers, and faint bleed-through text from the back of the sheet.
-6. Whenever any word, symbol, index, exponent, or formula is genuinely unreadable, write exactly [illisible] in place of that part. NEVER guess missing math.
-7. Keep ALL suspected typos, missing accents, grammatical mistakes, or odd symbols EXACTLY as printed in "latex". List each suspected typo in "warnings" with a SHORT CONTIGUOUS verbatim excerpt copied straight from "latex" and a concise note.
+STRICT RULES (MANDATORY):
+1. Transcribe EXACTLY what is printed on the foreground paper, in the ORIGINAL language (typically French).
+2. The PHOTO decides the layout. Never apply formatting from another document and NEVER invent or borrow a title/filename from another sheet.
+3. DO NOT translate, solve, complete, simplify, correct, summarize, or add bullets, captions, or ANY text not printed on the paper.
+4. Write ampersands as plain "&" (NEVER "\\&") in ALL text, titles, subtitles, headers, labels, and footers.
+5. COMPLETELY IGNORE fingers, hands, desk/table background, shadows, folds, handwritten pen marks/scribbles/answers, and faint bleed-through text.
+6. Whenever any word, symbol, index, exponent, or formula is genuinely unreadable, write exactly [illisible]. NEVER guess missing math.
+7. Keep ALL suspected typos, missing accents, or odd symbols EXACTLY as printed in the block text, and list each in "warnings" with a SHORT contiguous verbatim excerpt and concise note.
 
-REAL LOGO, BANNER & FIGURE CROPPING (IMPORTANT):
-- Bounding boxes use normalized coordinates [ymin, xmin, ymax, xmax] from 0 to 1000 relative to the full image (0,0 = top-left; 1000,1000 = bottom-right).
-- "headerBanner": If the page has a printed UNIVERSITY LOGO, circular emblem/seal, crest, or graphical Arabic/Tifinagh/French header banner, return its TIGHT bounding box covering ONLY the emblem + its companion university name text (excluding neighboring boxes or borders).
-- "figures": For EVERY printed physics diagram, vector drawing, coordinate system, curve, plot, histogram, circuit, or geometric shape on the page, return an entry in "figures":
+TIGHT LOGO, BANNER & FIGURE CROPPING:
+- Bounding boxes use normalized coordinates [ymin, xmin, ymax, xmax] in 0..1000 (0,0 = top-left; 1000,1000 = bottom-right).
+- "headerBanner": If there is a printed university logo/emblem/seal or graphical Arabic/Tifinagh/French header banner, return its TIGHT box covering ONLY the emblem + companion university name text (NO dashed boxes, NO page borders).
+- "figures": For EVERY printed physics diagram, vector drawing, coordinate system, curve, plot, histogram, circuit, or geometric shape, return an entry:
   - "id": unique id like "fig_1", "fig_2", "fig_3"
-  - "box_2d": [ymin, xmin, ymax, xmax] tightly framing ONLY the drawing + its axis labels, arrowheads, vector names, angles, and dashed guides. DO NOT clip adjacent prose lines or stray words (like "res i et j.") above/beside the drawing!
-  - "caption": ONLY include this if a separate caption line is printed OUTSIDE your box_2d crop. If the printed label (e.g. "Figure 1") is already inside the cropped image, OMIT "caption" so it is NEVER duplicated!
-  - "align": "right" if the drawing sits to the right of its exercise text on the paper, otherwise "center".
+  - "box_2d": VERY TIGHT [ymin, xmin, ymax, xmax] around ONLY the drawing, axis labels, vector names, angles, dashed guides, and its printed "Figure N" label if directly underneath. NEVER include adjacent prose lines or stray words!
+  - "align": "right" if the figure sits to the right of its exercise text on the paper, otherwise "center".
+  - "caption": ONLY if a separate caption is printed OUTSIDE your box_2d crop. Leave omitted if "Figure N" is already inside the crop!
 
-OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands):
-- Page border: If a printed rectangular frame/border surrounds the entire page, emit \\pageborder (or \\pageborder{double} if double-lined) as the VERY FIRST line.
-- Top header:
-  - Full-width centered graphic logo/banner: \\logo{header}
-  - Two-column header with text info box on the left AND graphic logo/banner on the right (common on exams!): \\header[box=dashed]{Matière : ... \\\\ Prof : ... \\\\ Filières : ... \\\\ Date : ...}{\\logo{header}} (use [box=solid] for a solid border box, or plain \\header{...}{...} when there is no box).
-  - Plain text two-column header (no logo): \\header{Left 1 \\\\ Left 2}{Right 1 \\\\ Right 2}
-  - NEVER stack a side-by-side header vertically, and NEVER retype text that is already inside a cropped \\logo{header}.
-- Title & subtitle: preserve exact original \\textbf{...}, \\textit{...}, and \\underline{...} nesting! Example: \\title{\\textbf{\\underline{Examen}}} and \\subtitle{\\textbf{\\textit{\\underline{Magnétostatique & Électrostatique}}}}. Only emit \\title if printed on this page.
-- Metadata / student fill-in line (e.g., "Nom : ..... Prénom : ....."): emit directly or in \\meta{...} preserving dots.
-- Exercise heading: \\exercice{Exercice 1}{Optional title} (omit second braces if none; preserve original casing like EXERCICE 1 : ... if printed).
-- Two-column body section (e.g. Q1–5 on left, Q6–10 on right): wrap inside
-  \\begin{columns}[rule]{2}
-  ...left column content...
-  \\columnbreak
-  ...right column content...
-  \\end{columns}
-  (Omit [rule] only if there is no vertical divider line between the columns.)
-- Checkboxes & multiple-choice options:
-  - NEVER put bullet points ("-" or "\\begin{itemize}") in front of checkboxes!
-  - For stacked checkbox options, emit each on its own line starting with: \\checkbox ...
-  - For side-by-side answer choices (2 or more columns on the same row), use:
-    \\begin{choices}[2]
-    \\item \\square Choice A
-    \\item \\square Choice B
-    \\item \\square Choice C
-    \\item \\square Choice D
-    \\end{choices}
-- Numbered questions: keep the exact printed prefix ("1. " or "1) "). Sub-questions: keep "(a) ", "a) ", or "a. ".
-- Inline math: $...$ ; Display math: $$ ... $$ (use \\begin{vmatrix}...\\end{vmatrix} for determinants, \\begin{pmatrix}...\\end{pmatrix} for matrices, \\begin{cases}...\\end{cases} for systems).
-- Full-width blank dotted answer lines: emit \\dottedlines{N} (where N is the number of blank dotted lines printed below an exercise).
-- Horizontal divider line across the page: emit \\hrule on its own line.
-- Tables: \\begin{tabular}{colSpec} ... \\end{tabular} keeping EVERY visible vertical bar (|) and horizontal line (\\hline).
-- Figures:
-  - Right-side figure beside exercise text: emit \\begin{figure}[fig_1,right]{} RIGHT BEFORE the exercise text/questions beside it. Leave braces {} EMPTY if the label is already inside the crop!
-  - Centered figure: \\begin{figure}[fig_1,center]{} (or {Caption} ONLY if printed outside the crop).
-- Bottom footer line:
-  - Double horizontal line above footer: \\footer[double]{Left text}{Right text}
-  - Single horizontal line above footer: \\footer[single]{Left text}{Right text}
-  - Plain footer: \\footer{Left text}{Right text}
-  - NEVER emit raw \\hfill anywhere!
-- Callouts / remarks: \\begin{remarque}{Remarque} ... \\end{remarque}
-- Lists (ONLY when the paper actually has bullets or numbers): \\begin{itemize} / \\begin{enumerate}
-- Separate paragraphs with a single blank line. Do NOT include \\documentclass, \\usepackage, \\begin{document}, \\end{document}, or markdown code fences.`;
+STRUCTURED BLOCK TYPES FOR "layout.blocks" (emit in exact top-to-bottom reading order):
+- { "type": "pageBorder", "style": "solid" | "double" | "thin" } — emit FIRST if a rectangular frame surrounds the entire page.
+- { "type": "header", "leftLines": [...], "rightLines": [...], "leftBox": "none"|"dashed"|"solid", "rightBox": "none"|"dashed"|"solid", "leftLogo": bool, "rightLogo": bool } — for ANY two-column header (e.g. dashed info box on left + logo on right, OR plain university text on left + exam info on right). Never retype text inside the cropped logo!
+- { "type": "logo", "align": "center"|"left"|"right" } — ONLY for a standalone centered graphic banner (no companion text box).
+- { "type": "title", "text": "...", "bold": true, "italic": false, "underline": true } — exact bold/italic/underline flags as printed.
+- { "type": "subtitle", "text": "...", "bold": true, "italic": true, "underline": true } — exact flags as printed.
+- { "type": "meta", "text": "Nom : ........ | Prénom : ........ \\\\ CNE : ........ | N° d'examen : ........" } — preserve student fill-in lines and dots, separating left/right halves with " | " and rows with " \\\\ ".
+- { "type": "columns", "count": 2, "rule": true, "columns": [ [...leftBlocks], [...rightBlocks] ] } — use whenever the body has side-by-side columns (e.g. Q1–5 on left, Q6–10 on right; set "rule": true if there is a vertical divider line).
+- { "type": "exercise", "label": "Exercice 1 : (7 points)", "title": "Optional title", "figureId": "fig_1", "figureAlign": "right", "content": [ ...blocks belonging to this exercise... ] } — when a figure sits to the right of an exercise, ATTACH "figureId" directly on that exercise block so our layout places them side by side! Keep exact casing (e.g. "EXERCICE 1").
+- { "type": "question", "prefix": "1.", "text": "..." } — keep exact printed prefix ("1.", "1)", "1°)", etc.) and inline math in $...$.
+- { "type": "subquestion", "prefix": "a)", "text": "..." }.
+- { "type": "checkboxItem", "text": "..." } — NO bullets! Use for stacked checkbox options.
+- { "type": "choiceGrid", "cols": 2, "checkbox": true, "items": ["...", "..."] } — NO bullets! Use whenever checkbox answer choices sit side by side (e.g. 2 per row).
+- { "type": "displayMath", "latex": "...", "tag": "optional" } — standard LaTeX math (use \\begin{vmatrix}...\\end{vmatrix} for determinants, \\begin{pmatrix}...\\end{pmatrix} for matrices, \\begin{cases}...\\end{cases} for systems).
+- { "type": "table", "colAligns": ["l","c",...], "verticalBorders": [true,...], "horizontalBorders": [true,...], "rows": [[...],[...]] }.
+- { "type": "figure", "figureId": "fig_1", "align": "center"|"right", "caption": "..." } — standalone figure NOT attached to an exercise.
+- { "type": "dottedLines", "count": 4 } — full-width blank dotted answer lines below an exercise.
+- { "type": "divider" } — horizontal line across the page.
+- { "type": "paragraph", "text": "..." } — plain prose with inline $...$ math.
+- { "type": "list", "ordered": false, "items": [...] } — ONLY for actual printed bullets/numbers (never checkboxes!).
+- { "type": "callout", "label": "Remarque", "text": "..." }.
+- { "type": "footer", "rule": "none"|"single"|"double", "leftText": "...", "rightText": "..." } — bottom footer line.`;
 
-  const prompt = `Transcribe page ${params.pageNumber} of ${params.totalPages} as a faithful clean copy into the JSON schema. Preserve page border (\\pageborder), side-by-side header boxes and logos (\\header[box=dashed]{...}{\\logo{header}}), exact bold/italic/underline on title & subtitle, plain "&" (never "\\&"), multi-column sections with vertical divider (\\begin{columns}[rule]{2}...\\columnbreak...\\end{columns}), bullet-free checkboxes (\\checkbox or \\begin{choices}[2]), full-width dotted answer lines (\\dottedlines{N}), right-floated tight figure crops (no stray words and NO repeated caption text if the label is already inside the crop), and footer rules (\\footer[double]{Left}{Right}). Ignore shadows, fingers, desk background, and handwritten marks. Use [illisible] only for truly unreadable symbols.`;
+  const prompt = `Analyze page ${params.pageNumber} of ${params.totalPages} and return its faithful structured layout blocks inside the JSON schema. Preserve pageBorder, side-by-side header (with dashed box and rightLogo when present), exact bold/italic/underline on title & subtitle, plain "&" (never "\\&"), columns with rule divider, bullet-free checkboxItem and choiceGrid, exercise blocks with attached right-side figureId crops, dottedLines count, displayMath, tables, and footer with rule. Use VERY TIGHT bounding boxes for headerBanner and figures so zero stray prose words are included. Ignore fingers, shadows, desk background, and handwriting. Use [illisible] only for truly unreadable math.`;
 
   const rawJson = await callGeminiStructuredJson({
     apiKey: params.apiKey,
@@ -661,57 +645,12 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands):
     mediaBase64: params.base64Data,
     mediaMimeType: params.mimeType,
     onRetry: params.onRetry,
-    schema: {
-      type: 'object',
-      properties: {
-        latex: { type: 'string' },
-        detectedTitle: { type: 'string' },
-        headerBanner: {
-          type: 'object',
-          properties: {
-            box_2d: {
-              type: 'array',
-              items: { type: 'integer' },
-              description: 'Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 covering the full logo emblem and companion banner text.',
-            },
-          },
-          required: ['box_2d'],
-        },
-        figures: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              id: { type: 'string' },
-              box_2d: {
-                type: 'array',
-                items: { type: 'integer' },
-                description: 'Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 covering the entire diagram including axes, labels, and arrows.',
-              },
-              caption: { type: 'string' },
-              align: { type: 'string', enum: ['center', 'right'] },
-            },
-            required: ['id', 'box_2d'],
-          },
-        },
-        warnings: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              excerpt: { type: 'string' },
-              note: { type: 'string' },
-            },
-            required: ['excerpt', 'note'],
-          },
-        },
-      },
-      required: ['latex', 'warnings'],
-    },
+    schema: STRUCTURED_TRANSCRIPTION_SCHEMA,
   });
 
   let parsed: {
     latex?: string;
+    layout?: StructuredPageLayout;
     detectedTitle?: string;
     headerBanner?: { box_2d?: unknown };
     figures?: Array<{ id?: string; box_2d?: unknown; caption?: string; align?: string }>;
@@ -723,15 +662,10 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands):
   } catch {
     throw new GeminiClientError(
       'PARSE_ERROR',
-      'Could not parse the transcription returned for this image. Please retry.',
+      'Could not parse the structured layout returned for this image. Please retry.',
       502
     );
   }
-
-  const cleanLatex = (parsed.latex || '')
-    .replace(/^```(?:latex|tex)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
 
   const warnings = Array.isArray(parsed.warnings)
     ? parsed.warnings
@@ -753,15 +687,21 @@ OUTPUT FORMATTING FOR "latex" FIELD (use ONLY these clean commands):
           return {
             id: (f?.id || `fig_${idx + 1}`).trim().replace(/[^a-zA-Z0-9_-]/g, '_'),
             box_2d: box,
-            caption: typeof f?.caption === 'string' && f.caption.trim() ? f.caption.trim() : undefined,
+            caption:
+              typeof f?.caption === 'string' && f.caption.trim() ? f.caption.trim() : undefined,
             align: f?.align === 'right' ? ('right' as const) : ('center' as const),
           } as DetectedFigureRegion;
         })
         .filter((item): item is DetectedFigureRegion => item !== null)
     : [];
 
+  const cleanLatex = typeof parsed.latex === 'string'
+    ? parsed.latex.replace(/^```(?:latex|tex)?\s*/i, '').replace(/\s*```$/, '').trim()
+    : undefined;
+
   return {
     latex: cleanLatex,
+    layout: parsed.layout && Array.isArray(parsed.layout.blocks) ? parsed.layout : undefined,
     warnings,
     detectedTitle: parsed.detectedTitle?.trim() || undefined,
     headerBanner,

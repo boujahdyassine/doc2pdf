@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DocumentAssets, PageSource, StyleProfile } from '../core/documentModel';
+import { parsePageSections } from '../core/structuredLayout';
 import { DocumentPreview } from './DocumentPreview';
 
 interface CompareViewProps {
@@ -64,6 +65,7 @@ export function CompareView({
   const [lens, setLens] = useState<LensCoords | null>(null);
   const [previewLensTarget, setPreviewLensTarget] = useState<{ cx: number; cy: number } | null>(null);
   const [photoLensTarget, setPhotoLensTarget] = useState<{ cx: number; cy: number } | null>(null);
+  const [previewVersion, setPreviewVersion] = useState(0);
 
   const photoContainerRef = useRef<HTMLDivElement>(null);
   const photoImgRef = useRef<HTMLImageElement>(null);
@@ -104,26 +106,26 @@ export function CompareView({
     activeSheetElRef.current = el;
   }, []);
 
-  // Clone the crisp live A4 DOM sheet inside the preview magnifier lens when lens moves
-  // so KaTeX vector math renders razor-sharp at up to 4.5x magnification!
+  // Clone the crisp live Typst SVG A4 sheet inside the preview magnifier lens so vector math stays sharp at 4.5x!
   useEffect(() => {
     if (!magEnabled || !lens || !previewCloneRef.current) return;
     const srcSheet = activeSheetElRef.current;
     if (!srcSheet) return;
     const host = previewCloneRef.current;
-    // Only clone once per sheet change/open
-    if (host.dataset.sheetKey !== `${selectedPageId}_${combinedSource.length}`) {
-      host.innerHTML = '';
+    const sheetKey = `${selectedPageId || 'none'}_${previewVersion}_${combinedSource.length}`;
+    if (host.dataset.sheetKey !== sheetKey) {
       const cloned = srcSheet.cloneNode(true) as HTMLElement;
       cloned.style.transform = 'none';
       cloned.style.position = 'static';
       cloned.style.margin = '0';
+      cloned.style.width = '794px';
+      cloned.style.minHeight = '1123px';
       cloned.style.boxShadow = 'none';
       cloned.style.pointerEvents = 'none';
-      host.appendChild(cloned);
-      host.dataset.sheetKey = `${selectedPageId}_${combinedSource.length}`;
+      host.replaceChildren(cloned);
+      host.dataset.sheetKey = sheetKey;
     }
-  }, [magEnabled, lens, selectedPageId, combinedSource.length]);
+  }, [magEnabled, lens, selectedPageId, previewVersion, combinedSource.length]);
 
   // Attach non-passive wheel listeners when magnifier is active so preventDefault() never warns
   useEffect(() => {
@@ -213,8 +215,16 @@ export function CompareView({
     setPreviewLensTarget(null);
   };
 
-  const previewSource = activePage?.latex?.trim() ? activePage.latex : combinedSource;
-  const pageNumberForCompare = activePage?.latex?.trim() ? 1 : currentIndex + 1;
+  const editedSections = parsePageSections(combinedSource);
+  const matchedSection = activePage
+    ? editedSections.find((s) =>
+        s.headerLine ? s.headerLine.includes(activePage.fileName) : false
+      ) || editedSections[currentIndex]
+    : undefined;
+  const previewSource =
+    matchedSection?.body?.trim() ||
+    (activePage?.latex?.trim() ? activePage.latex : combinedSource);
+  const pageNumberForCompare = matchedSection?.body?.trim() || activePage?.latex?.trim() ? 1 : currentIndex + 1;
   const halfLens = magnifierSize / 2;
 
   return (
@@ -436,6 +446,7 @@ export function CompareView({
             autoFitOnePage={autoFitOnePage}
             singlePageNumber={pageNumberForCompare}
             onSheetElement={handleSheetElement}
+            onRenderVersionChange={setPreviewVersion}
             onLoadDemo={onLoadDemo}
           />
         </section>
@@ -446,10 +457,27 @@ export function CompareView({
           const imgRect = imgEl?.getBoundingClientRect();
           const dispW = imgRect?.width || 400;
           const dispH = imgRect?.height || 550;
-          const bgW = dispW * zoomLevel;
-          const bgH = dispH * zoomLevel;
-          const bgX = halfLens - lens.nx * bgW;
-          const bgY = halfLens - lens.ny * bgH;
+          const rot = ((activePage.rotation % 360) + 360) % 360;
+          const swapped = rot === 90 || rot === 270;
+          const unrotW = swapped ? dispH : dispW;
+          const unrotH = swapped ? dispW : dispH;
+          // Map normalized screen coordinates back onto the unrotated image coordinates
+          let ux = lens.nx;
+          let uy = lens.ny;
+          if (rot === 90) {
+            ux = lens.ny;
+            uy = 1 - lens.nx;
+          } else if (rot === 180) {
+            ux = 1 - lens.nx;
+            uy = 1 - lens.ny;
+          } else if (rot === 270) {
+            ux = 1 - lens.ny;
+            uy = lens.nx;
+          }
+          const innerW = unrotW * zoomLevel;
+          const innerH = unrotH * zoomLevel;
+          const imgLeft = halfLens - ux * innerW;
+          const imgTop = halfLens - uy * innerH;
           return (
             <div
               aria-hidden="true"
@@ -459,13 +487,33 @@ export function CompareView({
                 top: `${photoLensTarget.cy - halfLens}px`,
                 width: `${magnifierSize}px`,
                 height: `${magnifierSize}px`,
-                backgroundImage: `url("${activePage.dataUrl || activePage.previewUrl}")`,
-                backgroundRepeat: 'no-repeat',
-                backgroundSize: `${bgW}px ${bgH}px`,
-                backgroundPosition: `${bgX}px ${bgY}px`,
               }}
-              className="pointer-events-none z-50 rounded-full border-2 border-[#283668] bg-white shadow-2xl ring-2 ring-white/80"
-            />
+              className="pointer-events-none z-50 overflow-hidden rounded-full border-2 border-[#283668] bg-white shadow-2xl ring-2 ring-white/80"
+            >
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  transformOrigin: 'center center',
+                  transform: `rotate(${rot}deg)`,
+                }}
+              >
+                <img
+                  src={activePage.dataUrl || activePage.previewUrl}
+                  alt=""
+                  draggable={false}
+                  style={{
+                    position: 'absolute',
+                    maxWidth: 'none',
+                    maxHeight: 'none',
+                    width: `${innerW}px`,
+                    height: `${innerH}px`,
+                    left: `${imgLeft}px`,
+                    top: `${imgTop}px`,
+                  }}
+                />
+              </div>
+            </div>
           );
         })()}
 

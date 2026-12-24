@@ -140,7 +140,13 @@ export function parseInlineSegments(input: string): InlineSegment[] {
         const openIdx = i + txtCmd[0].length - 1;
         const closeIdx = findMatchingBrace(input, openIdx);
         if (closeIdx !== -1) {
-          buffer += input.slice(openIdx + 1, closeIdx);
+          buffer += input
+            .slice(openIdx + 1, closeIdx)
+            .replace(/\\&/g, '&')
+            .replace(/\\%/g, '%')
+            .replace(/\\_/g, '_')
+            .replace(/\\#/g, '#')
+            .replace(/\\\$/g, '$');
           i = closeIdx + 1;
           continue;
         }
@@ -658,7 +664,7 @@ function parseLinesIntoBlocks(source: string): DocumentBlock[] {
           id: nextId('chg'),
           type: 'choiceGrid',
           cols,
-          checkbox: anyCheckbox || true,
+          checkbox: anyCheckbox,
           items,
         });
       }

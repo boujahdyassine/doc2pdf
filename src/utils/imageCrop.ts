@@ -184,8 +184,8 @@ export async function cropAndEnhanceRegion(
   const box = normalizeBox(rawBox);
   if (!box) return null;
 
-  const padPct = options?.padPct ?? 0.015;
-  const maxEdge = options?.maxEdge ?? 1100;
+  const padPct = Math.max(0, options?.padPct ?? 0.002);
+  const maxEdge = options?.maxEdge ?? 1200;
   const shouldEnhance = options?.enhance ?? true;
 
   let img: HTMLImageElement;
@@ -200,8 +200,8 @@ export async function cropAndEnhanceRegion(
   if (srcW < 20 || srcH < 20) return null;
 
   const [ymin, xmin, ymax, xmax] = box;
-  const padX = Math.round(((xmax - xmin) / 1000) * srcW * padPct + srcW * 0.004);
-  const padY = Math.round(((ymax - ymin) / 1000) * srcH * padPct + srcH * 0.004);
+  const padX = padPct > 0 ? Math.round(((xmax - xmin) / 1000) * srcW * padPct) : 0;
+  const padY = padPct > 0 ? Math.round(((ymax - ymin) / 1000) * srcH * padPct) : 0;
 
   const sx = Math.max(0, Math.floor((xmin / 1000) * srcW) - padX);
   const sy = Math.max(0, Math.floor((ymin / 1000) * srcH) - padY);
