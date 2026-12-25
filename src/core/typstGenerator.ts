@@ -13,7 +13,7 @@ import {
   type PaginatedPage,
 } from './pagination';
 import { parseDocumentSource, parseInlineSegments } from './latexParser';
-import { unescapeTextPunctuation } from './structuredLayout';
+import { stripXmlControlChars, unescapeTextPunctuation } from './structuredLayout';
 
 export interface TypstAssetFile {
   assetId: string;
@@ -54,7 +54,10 @@ export function escapeTypstText(input: string): string {
 }
 
 function escapeTypstStringLiteral(input: string): string {
-  return input.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+  return stripXmlControlChars(input)
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, '\\n');
 }
 
 /**

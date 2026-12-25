@@ -48,7 +48,15 @@ export function DocumentPreview({
     setZoom(defaultZoom);
   }, [defaultZoom]);
 
-  const isEmpty = source.trim().length === 0;
+  const isEmpty = useMemo(() => {
+    const stripped = source
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('%'))
+      .join('\n')
+      .replace(/\\(?:newpage|pagebreak)\b/gi, '')
+      .trim();
+    return stripped.length === 0;
+  }, [source]);
 
   // Create a lightweight key for assets so edits to crop images trigger recompile
   const assetsSignature = useMemo(() => {
@@ -283,7 +291,8 @@ function TypstSvgPage({
   heightPx: number;
   registerRef?: (el: HTMLElement | null) => void;
 }) {
-  const hostRef = useRef<HTMLElement>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const [svgIssue, setSvgIssue] = useState<string | null>(null);
 
   useEffect(() => {
     const el = hostRef.current;
@@ -297,22 +306,40 @@ function TypstSvgPage({
     const el = hostRef.current;
     if (!el) return;
     try {
-      const parsed = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
-      const svg = parsed.querySelector('svg');
-      if (svg) {
-        const adopted = document.importNode(svg, true);
-        el.replaceChildren(adopted);
-      } else {
+      // eslint-disable-next-line no-control-regex
+      const cleanSvg = svgMarkup
+        .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+      const parsed = new DOMParser().parseFromString(cleanSvg, 'image/svg+xml');
+      if (parsed.querySelector('parsererror')) {
         el.replaceChildren();
+        setSvgIssue('Preview SVG could not be parsed. Open the Editor tab to check this page or click Re-convert.');
+        return;
       }
+      const svg = parsed.querySelector('svg');
+      if (!svg) {
+        el.replaceChildren();
+        setSvgIssue('Preview SVG was empty. Open the Editor tab to verify transcribed text or click Re-convert.');
+        return;
+      }
+      const hasInk = Boolean(
+        svg.querySelector('path, use, image, rect, line, circle, ellipse, polygon, polyline, text')
+      );
+      const adopted = document.importNode(svg, true);
+      el.replaceChildren(adopted);
+      setSvgIssue(
+        hasInk
+          ? null
+          : 'This page compiled with no visible content. Check the Editor tab or click Re-convert.'
+      );
     } catch {
       el.replaceChildren();
+      setSvgIssue('Failed to display preview SVG. Please retry.');
     }
   }, [svgMarkup]);
 
   return (
     <article
-      ref={hostRef}
       data-preview-page={pageNum}
       aria-label={`Typeset page ${pageNum}`}
       style={{
@@ -320,7 +347,20 @@ function TypstSvgPage({
         minHeight: `${heightPx}px`,
       }}
       className="a4-paper typst-svg-sheet relative shrink-0 overflow-hidden bg-white select-text"
-    />
+    >
+      <div ref={hostRef} className="w-full" />
+      {svgIssue && (
+        <div
+          role="alert"
+          className="absolute inset-0 flex items-center justify-center p-8 text-center text-xs text-amber-900 bg-amber-50/70"
+        >
+          <div className="max-w-sm rounded-md border border-amber-300 bg-white px-4 py-3 shadow-sm">
+            <p className="font-semibold">No preview content rendered</p>
+            <p className="mt-1 text-stone-600">{svgIssue}</p>
+          </div>
+        </div>
+      )}
+    </article>
   );
 }
 

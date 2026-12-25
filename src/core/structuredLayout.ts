@@ -98,11 +98,20 @@ export interface StructuredPageLayout {
 }
 
 /**
+ * Strips illegal XML 1.0 control characters (keeps \t, \n, \r) that can break SVG XML parsing.
+ */
+export function stripXmlControlChars(input: string): string {
+  if (!input) return '';
+  // eslint-disable-next-line no-control-regex
+  return input.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+}
+
+/**
  * Unescapes LaTeX punctuation in plain prose/titles/headers/footers so "\&" NEVER shows up as literal text.
  */
 export function unescapeTextPunctuation(input: string): string {
   if (!input) return '';
-  return input
+  return stripXmlControlChars(input)
     .replace(/\\&/g, '&')
     .replace(/\\%/g, '%')
     .replace(/\\_/g, '_')
@@ -141,6 +150,66 @@ function resolveFigureAssetId(
   return null;
 }
 
+function pickFirstString(...vals: unknown[]): string {
+  for (const v of vals) {
+    if (typeof v === 'string' && v.trim().length > 0) return v.trim();
+  }
+  return '';
+}
+
+function normalizeBlockType(rawType: string): string {
+  const low = rawType.trim().toLowerCase();
+  const aliases: Record<string, string> = {
+    pageborder: 'pageBorder',
+    border: 'pageBorder',
+    header: 'header',
+    headerblock: 'header',
+    logo: 'logo',
+    title: 'title',
+    subtitle: 'subtitle',
+    meta: 'meta',
+    metadata: 'meta',
+    columns: 'columns',
+    multicol: 'columns',
+    multicolumn: 'columns',
+    exercise: 'exercise',
+    exercice: 'exercise',
+    heading: 'heading',
+    section: 'heading',
+    question: 'question',
+    subquestion: 'subquestion',
+    checkboxitem: 'checkboxItem',
+    checkbox: 'checkboxItem',
+    choicegrid: 'choiceGrid',
+    choices: 'choiceGrid',
+    paragraph: 'paragraph',
+    text: 'paragraph',
+    displaymath: 'displayMath',
+    math: 'displayMath',
+    equation: 'displayMath',
+    table: 'table',
+    tabular: 'table',
+    figure: 'figure',
+    figureblock: 'figure',
+    diagram: 'figure',
+    dottedlines: 'dottedLines',
+    answerlines: 'dottedLines',
+    divider: 'divider',
+    hrule: 'divider',
+    rule: 'divider',
+    line: 'divider',
+    callout: 'callout',
+    note: 'callout',
+    remark: 'callout',
+    list: 'list',
+    itemize: 'list',
+    enumerate: 'list',
+    footer: 'footer',
+    footerblock: 'footer',
+  };
+  return aliases[low] || rawType.trim();
+}
+
 function emitLeafBlock(
   block: StructuredLeafBlock,
   logoAssetId: string | undefined,
@@ -148,7 +217,12 @@ function emitLeafBlock(
   fallbackFigures: Array<{ assetId: string; align: 'center' | 'right'; caption?: string }>,
   usedFigures: Set<string>
 ): string {
-  switch (block.type) {
+  const anyBlk = block as unknown as Record<string, unknown>;
+  const normalizedType = normalizeBlockType(String(block.type || ''));
+  const textFallback = () =>
+    pickFirstString(block.text, anyBlk.body, anyBlk.value, anyBlk.content, anyBlk.latex);
+
+  switch (normalizedType) {
     case 'pageBorder': {
       const style = block.style === 'double' ? 'double' : block.style === 'thin' ? 'thin' : 'solid';
       return style === 'solid' ? '\\pageborder' : `\\pageborder{${style}}`;
@@ -159,14 +233,29 @@ function emitLeafBlock(
       return `\\logo${alignOpt}{${logoAssetId}}`;
     }
     case 'header': {
-      const leftLines = (block.leftLines || [])
-        .map((l) => unescapeTextPunctuation(l.trim()))
+      const rawLeft = Array.isArray(block.leftLines)
+        ? block.leftLines
+        : Array.isArray(anyBlk.left)
+          ? (anyBlk.left as unknown[])
+          : typeof anyBlk.left === 'string'
+            ? (anyBlk.left as string).split('\n')
+            : [];
+      const rawRight = Array.isArray(block.rightLines)
+        ? block.rightLines
+        : Array.isArray(anyBlk.right)
+          ? (anyBlk.right as unknown[])
+          : typeof anyBlk.right === 'string'
+            ? (anyBlk.right as string).split('\n')
+            : [];
+      const leftLines = rawLeft
+        .map((l) => (typeof l === 'string' ? unescapeTextPunctuation(l.trim()) : ''))
         .filter(Boolean);
-      const rightLines = (block.rightLines || [])
-        .map((l) => unescapeTextPunctuation(l.trim()))
+      const rightLines = rawRight
+        .map((l) => (typeof l === 'string' ? unescapeTextPunctuation(l.trim()) : ''))
         .filter(Boolean);
       if (block.leftLogo && logoAssetId) leftLines.push(`\\logo{${logoAssetId}}`);
       if (block.rightLogo && logoAssetId) rightLines.push(`\\logo{${logoAssetId}}`);
+      if (leftLines.length === 0 && rightLines.length === 0) return '';
       const opts: string[] = [];
       if (block.leftBox === 'dashed' || block.leftBox === 'solid') {
         opts.push(`box=${block.leftBox}`);
@@ -178,39 +267,42 @@ function emitLeafBlock(
       return `\\header${optStr}{${leftLines.join(' \\\\ ')}}{${rightLines.join(' \\\\ ')}}`;
     }
     case 'title': {
-      const styled = formatStyledText(block.text || '', block.bold, block.italic, block.underline);
+      const styled = formatStyledText(textFallback(), block.bold, block.italic, block.underline);
       return styled ? `\\title{${styled}}` : '';
     }
     case 'subtitle': {
-      const styled = formatStyledText(block.text || '', block.bold, block.italic, block.underline);
+      const styled = formatStyledText(textFallback(), block.bold, block.italic, block.underline);
       return styled ? `\\subtitle{${styled}}` : '';
     }
     case 'meta': {
-      const txt = unescapeTextPunctuation((block.text || '').trim());
+      const txt = unescapeTextPunctuation(textFallback());
       return txt ? `\\meta{${txt}}` : '';
     }
     case 'heading': {
-      const txt = unescapeTextPunctuation((block.text || '').trim());
+      const txt = unescapeTextPunctuation(textFallback());
       if (!txt) return '';
       const hashes = block.level === 1 ? '#' : block.level === 3 ? '###' : '##';
       return `${hashes} ${txt}`;
     }
     case 'question': {
       const prefix = unescapeTextPunctuation((block.prefix || '1.').trim());
-      const txt = unescapeTextPunctuation((block.text || '').trim());
+      const txt = unescapeTextPunctuation(textFallback());
       return `${prefix} ${txt}`.trim();
     }
     case 'subquestion': {
       const prefix = unescapeTextPunctuation((block.prefix || 'a)').trim());
-      const txt = unescapeTextPunctuation((block.text || '').trim());
+      const txt = unescapeTextPunctuation(textFallback());
       return `${prefix} ${txt}`.trim();
     }
     case 'checkboxItem': {
-      const txt = unescapeTextPunctuation((block.text || '').trim());
+      const txt = unescapeTextPunctuation(textFallback());
       return txt ? `\\checkbox ${txt}` : '';
     }
     case 'choiceGrid': {
-      const items = (block.items || []).map((it) => unescapeTextPunctuation(it.trim())).filter(Boolean);
+      const rawItems = Array.isArray(block.items) ? block.items : [];
+      const items = rawItems
+        .map((it) => (typeof it === 'string' ? unescapeTextPunctuation(it.trim()) : ''))
+        .filter(Boolean);
       if (items.length === 0) return '';
       const cols = Math.max(1, Math.min(4, Math.round(block.cols || 2)));
       const useCheckbox = block.checkbox !== false;
@@ -218,10 +310,12 @@ function emitLeafBlock(
       return `\\begin{choices}[${cols}]\n${lines.join('\n')}\n\\end{choices}`;
     }
     case 'paragraph': {
-      return unescapeTextPunctuation((block.text || '').trim());
+      return unescapeTextPunctuation(textFallback());
     }
     case 'displayMath': {
-      const math = (block.latex || '').trim();
+      const math = stripXmlControlChars(
+        pickFirstString(block.latex, anyBlk.formula, anyBlk.expression, block.text, anyBlk.value)
+      );
       if (!math) return '';
       const tagged = block.tag ? `${math} \\tag{${block.tag.trim()}}` : math;
       return `$$${tagged}$$`;
@@ -280,25 +374,31 @@ function emitLeafBlock(
       return '\\hrule';
     case 'callout': {
       const label = unescapeTextPunctuation((block.label || 'Remarque').trim());
-      const text = unescapeTextPunctuation((block.text || '').trim());
+      const text = unescapeTextPunctuation(textFallback());
       return text ? `\\begin{remarque}{${label}}\n${text}\n\\end{remarque}` : '';
     }
     case 'list': {
-      const items = (block.items || []).map((it) => unescapeTextPunctuation(it.trim())).filter(Boolean);
+      const rawItems = Array.isArray(block.items) ? block.items : [];
+      const items = rawItems
+        .map((it) => (typeof it === 'string' ? unescapeTextPunctuation(it.trim()) : ''))
+        .filter(Boolean);
       if (items.length === 0) return '';
       const env = block.ordered ? 'enumerate' : 'itemize';
       return `\\begin{${env}}\n${items.map((it) => `\\item ${it}`).join('\n')}\n\\end{${env}}`;
     }
     case 'footer': {
       const rule = block.rule === 'double' ? 'double' : block.rule === 'single' ? 'single' : 'none';
-      const left = unescapeTextPunctuation((block.leftText || '').trim());
-      const right = unescapeTextPunctuation((block.rightText || '').trim());
+      const left = unescapeTextPunctuation(pickFirstString(block.leftText, anyBlk.left));
+      const right = unescapeTextPunctuation(pickFirstString(block.rightText, anyBlk.right));
       if (!left && !right) return '';
       const opt = rule !== 'none' ? `[${rule}]` : '';
       return `\\footer${opt}{${left}}{${right}}`;
     }
-    default:
-      return '';
+    default: {
+      // Never silently drop readable text from an unexpected block type name
+      const fallback = textFallback();
+      return fallback ? unescapeTextPunctuation(fallback) : '';
+    }
   }
 }
 
@@ -320,18 +420,20 @@ export function structuredLayoutToSource(
 
   for (const blk of layout.blocks || []) {
     if (!blk || !blk.type) continue;
+    const normType = normalizeBlockType(String(blk.type));
 
-    if (blk.type === 'header' && (blk.leftLogo || blk.rightLogo)) {
+    if (normType === 'header' && ((blk as StructuredLeafBlock).leftLogo || (blk as StructuredLeafBlock).rightLogo)) {
       hasLogoInHeaderOrBlock = true;
-    } else if (blk.type === 'logo') {
+    } else if (normType === 'logo') {
       hasLogoInHeaderOrBlock = true;
     }
 
-    if (blk.type === 'columns') {
-      const count = blk.count === 3 ? 3 : 2;
-      const opt = blk.rule ? '[rule]' : '';
-      const colTexts = (blk.columns || []).slice(0, count).map((col) =>
-        (col || [])
+    if (normType === 'columns') {
+      const colBlk = blk as StructuredColumnsBlock;
+      const count = colBlk.count === 3 ? 3 : 2;
+      const opt = colBlk.rule ? '[rule]' : '';
+      const colTexts = (Array.isArray(colBlk.columns) ? colBlk.columns : []).slice(0, count).map((col) =>
+        (Array.isArray(col) ? col : [])
           .map((child) =>
             emitLeafBlock(
               child,
@@ -352,12 +454,13 @@ export function structuredLayoutToSource(
       continue;
     }
 
-    if (blk.type === 'exercise') {
-      const label = unescapeTextPunctuation((blk.label || '').trim());
-      const title = blk.title ? unescapeTextPunctuation(blk.title.trim()) : '';
-      const figResolved = blk.figureId
+    if (normType === 'exercise') {
+      const exBlk = blk as StructuredExerciseBlock & { blocks?: StructuredLeafBlock[]; children?: StructuredLeafBlock[] };
+      const label = unescapeTextPunctuation((exBlk.label || '').trim());
+      const title = exBlk.title ? unescapeTextPunctuation(exBlk.title.trim()) : '';
+      const figResolved = exBlk.figureId
         ? resolveFigureAssetId(
-            blk.figureId,
+            exBlk.figureId,
             options.figureIdMap,
             options.orderedFigures,
             usedFigures
@@ -365,14 +468,21 @@ export function structuredLayoutToSource(
         : null;
 
       if (figResolved) {
-        const align = blk.figureAlign === 'center' ? 'center' : figResolved.align || 'right';
-        const cap = unescapeTextPunctuation((blk.figureCaption || '').trim());
+        const align = exBlk.figureAlign === 'center' ? 'center' : figResolved.align || 'right';
+        const cap = unescapeTextPunctuation((exBlk.figureCaption || '').trim());
         chunks.push(`\\begin{figure}[${figResolved.assetId},${align}]{${cap}}\n\\end{figure}`);
       }
       if (label) {
         chunks.push(title ? `\\exercice{${label}}{${title}}` : `\\exercice{${label}}`);
       }
-      for (const child of blk.content || []) {
+      const children = Array.isArray(exBlk.content)
+        ? exBlk.content
+        : Array.isArray(exBlk.blocks)
+          ? exBlk.blocks
+          : Array.isArray(exBlk.children)
+            ? exBlk.children
+            : [];
+      for (const child of children) {
         const rendered = emitLeafBlock(
           child,
           options.logoAssetId,
@@ -386,7 +496,7 @@ export function structuredLayoutToSource(
     }
 
     const rendered = emitLeafBlock(
-      blk,
+      blk as StructuredLeafBlock,
       options.logoAssetId,
       options.figureIdMap,
       options.orderedFigures,

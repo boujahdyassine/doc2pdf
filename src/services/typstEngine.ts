@@ -81,20 +81,31 @@ function formatDiagnostics(raw: unknown): string[] {
     .filter(Boolean);
 }
 
+function sanitizeSvgXml(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  return (raw || '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+}
+
 /**
  * Splits a multi-page Typst SVG document into individual A4 page SVG strings
  * so the UI can render crisp separated A4 sheets (and CompareView can show 1 page cleanly).
  */
 export function splitTypstSvgIntoPages(fullSvg: string): string[] {
-  if (!fullSvg || typeof DOMParser === 'undefined') {
-    return fullSvg ? [fullSvg] : [];
+  const cleanedSvg = sanitizeSvgXml(fullSvg);
+  if (!cleanedSvg || typeof DOMParser === 'undefined') {
+    return cleanedSvg ? [cleanedSvg] : [];
   }
 
   try {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(fullSvg, 'image/svg+xml');
+    const doc = parser.parseFromString(cleanedSvg, 'image/svg+xml');
+    if (doc.querySelector('parsererror')) {
+      return [];
+    }
     const rootSvg = doc.querySelector('svg');
-    if (!rootSvg) return [fullSvg];
+    if (!rootSvg) return [];
 
     const pageNodes = Array.from(rootSvg.querySelectorAll(':scope > g.typst-page'));
     if (pageNodes.length <= 1) {
@@ -200,9 +211,27 @@ export async function compileTypstPreview(
     const fullSvg = await renderer.renderSvg({
       format: 'vector',
       artifactContent: compiled.result,
+      data_selection: {
+        body: true,
+        defs: true,
+        css: true,
+        js: false,
+      },
     });
 
+    if (!fullSvg || !fullSvg.includes('<svg')) {
+      throw new Error(
+        diagnostics[0] || 'Typst renderer returned empty SVG output. Please retry or check the Editor tab.'
+      );
+    }
+
     const pageSvgs = splitTypstSvgIntoPages(fullSvg);
+    if (pageSvgs.length === 0) {
+      throw new Error(
+        diagnostics[0] || 'Typst generated an invalid SVG preview. Please check the Editor tab for stray characters.'
+      );
+    }
+
     return {
       pageSvgs,
       pageCount: pageSvgs.length,

@@ -667,6 +667,12 @@ export default function App() {
           }
         }
 
+        if (!pageLatex.trim()) {
+          throw new Error(
+            'The model returned no readable content for this photo. Please click Retry or pick another model in Settings.'
+          );
+        }
+
         // Update asset dictionary (removing stale crops from a previous run of this same page)
         setAssets((prevAssets) => {
           const nextAssets = { ...prevAssets };

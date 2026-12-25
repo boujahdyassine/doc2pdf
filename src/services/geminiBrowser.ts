@@ -162,6 +162,23 @@ function extractTextFromInteraction(payload: Record<string, unknown>): string {
       }
     }
   }
+  const outputs = Array.isArray(payload.outputs) ? payload.outputs : [];
+  for (const out of outputs) {
+    if (!out || typeof out !== 'object') continue;
+    const rec = out as Record<string, unknown>;
+    if (typeof rec.text === 'string' && rec.text.trim()) {
+      collected.push(rec.text);
+    } else if (Array.isArray(rec.content)) {
+      for (const block of rec.content) {
+        if (block && typeof block === 'object') {
+          const b = block as Record<string, unknown>;
+          if (typeof b.text === 'string' && b.text.trim()) {
+            collected.push(b.text);
+          }
+        }
+      }
+    }
+  }
   return collected.join('').trim();
 }
 
@@ -699,9 +716,22 @@ STRUCTURED BLOCK TYPES FOR "layout.blocks" (emit in exact top-to-bottom reading 
     ? parsed.latex.replace(/^```(?:latex|tex)?\s*/i, '').replace(/\s*```$/, '').trim()
     : undefined;
 
+  const layout =
+    parsed.layout && Array.isArray(parsed.layout.blocks) && parsed.layout.blocks.length > 0
+      ? parsed.layout
+      : undefined;
+
+  if (!layout && !cleanLatex) {
+    throw new GeminiClientError(
+      'PARSE_ERROR',
+      'The model returned no layout blocks for this photo. Please click Retry or choose another model in Settings.',
+      502
+    );
+  }
+
   return {
     latex: cleanLatex,
-    layout: parsed.layout && Array.isArray(parsed.layout.blocks) ? parsed.layout : undefined,
+    layout,
     warnings,
     detectedTitle: parsed.detectedTitle?.trim() || undefined,
     headerBanner,

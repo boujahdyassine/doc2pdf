@@ -545,3 +545,32 @@ test('choiceGrid without \\square keeps checkbox false and dense photo page stay
   const pages = paginateBlocks(blocks, DEFAULT_STYLE_PROFILE, true);
   assert.equal(pages.length, 1, '1 photo must strictly stay on 1 A4 page when autoFitOnePage is enabled');
 });
+
+test('structuredLayoutToSource strips XML control chars and maps alias block/field names', async () => {
+  const { structuredLayoutToSource } = await import('./structuredLayout');
+  const src = structuredLayoutToSource(
+    {
+      blocks: [
+        { type: 'border', style: 'solid' } as never,
+        { type: 'text', body: 'Hello\u0000\u000B & World' } as never,
+        { type: 'equation', formula: 'E = mc^2' } as never,
+        {
+          type: 'exercice',
+          label: 'Exercice 1',
+          blocks: [{ type: 'question', prefix: '1)', value: 'Calculer $E$.' }],
+        } as never,
+        { type: 'footerBlock', rule: 'single', left: 'A.U : 2024', right: 'Page 1' } as never,
+      ],
+    },
+    { logoAssetId: undefined, figureIdMap: new Map(), orderedFigures: [] }
+  );
+
+  assert.ok(!/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(src));
+  assert.ok(src.includes('\\pageborder'));
+  assert.ok(src.includes('Hello & World'));
+  assert.ok(src.includes('$$E = mc^2$$'));
+  assert.ok(src.includes('\\exercice{Exercice 1}'));
+  assert.ok(src.includes('1) Calculer $E$.'));
+  assert.ok(src.includes('\\footer[single]{A.U : 2024}{Page 1}'));
+});
+
