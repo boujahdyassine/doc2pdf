@@ -610,7 +610,12 @@ export default function App() {
             orderedFigures: orderedAssets,
           });
         } else {
-          pageLatex = result.latex || '';
+          pageLatex = (result.latex || '')
+            .replace(/^\s*\\documentclass(?:\[[^\]]*\])?\{[^}]*\}\s*$/gm, '')
+            .replace(/^\s*\\usepackage(?:\[[^\]]*\])?\{[^}]*\}\s*$/gm, '')
+            .replace(/^\s*\\begin\{document\}\s*$/gm, '')
+            .replace(/^\s*\\end\{document\}\s*$/gm, '')
+            .trim();
           if (logoAssetId) {
             if (/\\logo\{[^}]*\}/.test(pageLatex)) {
               pageLatex = pageLatex.replace(/\\logo\{[^}]*\}/, `\\logo{${logoAssetId}}`);
@@ -660,6 +665,45 @@ export default function App() {
                 return `\\begin{${envName}}[${matched.assetId},${finalAlign}]`;
               }
             );
+
+            // Auto-pair any cropped figures that Gemini listed in "figures" without referencing in "latex"
+            const remaining = orderedAssets.filter((a) => !usedAssets.has(a.assetId));
+            if (remaining.length > 0) {
+              const chunks = pageLatex.split(/\n{2,}/);
+              for (let ri = 0; ri < remaining.length; ri += 1) {
+                const fig = remaining[ri];
+                const numMatch =
+                  fig.assetId.match(/fig[_-]?(\d+)/i) ||
+                  (fig.caption || '').match(/figure\s*(\d+)/i);
+                const figNum = numMatch ? Number(numMatch[1]) : ri + 1;
+                const figStr = `\\begin{figure}[${fig.assetId},${fig.align || 'right'}]{}\n\\end{figure}`;
+
+                let insertIdx = -1;
+                if (figNum >= 1) {
+                  const exRe = new RegExp(`^\\\\exercice\\{(?:\\\\textit\\{)?\\s*exercice\\s+${figNum}\\b`, 'i');
+                  insertIdx = chunks.findIndex((c) => exRe.test(c.trim()));
+                  if (insertIdx === -1) {
+                    const refRe = new RegExp(`figure\\s*${figNum}\\b`, 'i');
+                    const refIdx = chunks.findIndex((c) => refRe.test(c));
+                    if (refIdx !== -1) {
+                      for (let k = refIdx; k >= 0; k -= 1) {
+                        if (chunks[k].trim().startsWith('\\exercice{')) {
+                          insertIdx = k;
+                          break;
+                        }
+                      }
+                      if (insertIdx === -1) insertIdx = refIdx;
+                    }
+                  }
+                }
+                if (insertIdx !== -1) {
+                  chunks.splice(insertIdx, 0, figStr);
+                } else {
+                  chunks.push(figStr);
+                }
+              }
+              pageLatex = chunks.join('\n\n');
+            }
           }
         }
 

@@ -6,7 +6,6 @@ import {
 import { filterAndRankImageModels } from '../core/modelFilter';
 import {
   countEmptyQuestionBlocks,
-  STRUCTURED_TRANSCRIPTION_SCHEMA,
   type StructuredPageLayout,
 } from '../core/structuredLayout';
 
@@ -610,55 +609,140 @@ export async function transcribePageImageBrowser(params: {
   headerBanner?: DetectedHeaderBanner;
   figures?: DetectedFigureRegion[];
 }> {
-  const systemInstruction = `You are a meticulous mathematical and physics document analyzer converting a smartphone photo of a printed exam/exercise sheet into STRUCTURED LAYOUT BLOCKS (JSON). Our software turns your blocks directly into Typst PDF, Word, and LaTeX.
+  const latexSchema: Record<string, unknown> = {
+    type: 'object',
+    properties: {
+      detectedTitle: {
+        type: 'string',
+        description:
+          'Short title printed on this page only. Never borrow or invent a title from another document.',
+      },
+      headerBanner: {
+        type: 'object',
+        properties: {
+          box_2d: {
+            type: 'array',
+            items: { type: 'integer' },
+            description:
+              'Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 covering ONLY the university logo emblem and its companion Arabic/Tifinagh/French name text. Exclude dashed boxes and page borders.',
+          },
+        },
+        required: ['box_2d'],
+      },
+      figures: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: {
+              type: 'string',
+              description: 'Unique short id like "fig_1", "fig_2", "fig_3".',
+            },
+            box_2d: {
+              type: 'array',
+              items: { type: 'integer' },
+              description:
+                'Very tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 around ONLY the diagram, axes, vectors, arrows, and its printed Figure N label if directly beneath. Exclude surrounding prose lines.',
+            },
+            align: {
+              type: 'string',
+              enum: ['right', 'center'],
+              description:
+                'Use "right" if the figure sits to the right of its exercise text on the paper, otherwise "center".',
+            },
+            caption: {
+              type: 'string',
+              description: 'Only if a separate caption is printed outside box_2d.',
+            },
+          },
+          required: ['id', 'box_2d'],
+        },
+      },
+      latex: {
+        type: 'string',
+        description:
+          'COMPLETE verbatim transcription of the entire page body in clean FolioMath LaTeX (NO \\documentclass or \\begin{document}). Include every exercise, every question sentence (never emit bare prefixes like "1°)" without their text), every formula, every figure placeholder, and the footer.',
+      },
+      warnings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            excerpt: { type: 'string' },
+            note: { type: 'string' },
+          },
+          required: ['excerpt', 'note'],
+        },
+      },
+    },
+    required: ['latex', 'warnings'],
+  };
 
-STRICT RULES (MANDATORY):
-1. Transcribe EXACTLY what is printed on the foreground paper, in the ORIGINAL language (typically French).
-2. The PHOTO decides the layout. Never apply formatting from another document and NEVER invent or borrow a title/filename from another sheet.
-3. DO NOT translate, solve, complete, simplify, correct, summarize, or add bullets, captions, or ANY text not printed on the paper.
-4. Write ampersands as plain "&" (NEVER "\\&") in ALL text, titles, subtitles, headers, labels, and footers.
-5. COMPLETELY IGNORE fingers, hands, desk/table background, shadows, folds, handwritten pen marks/scribbles/answers, and faint bleed-through text.
-6. Whenever any word, symbol, index, exponent, or formula is genuinely unreadable, write exactly [illisible]. NEVER guess missing math.
-7. Keep ALL suspected typos, missing accents, or odd symbols EXACTLY as printed in the block text, and list each in "warnings" with a SHORT contiguous verbatim excerpt and concise note.
+  const systemInstruction = `You are a meticulous mathematical and physics document transcriber converting a smartphone photo of a printed exam or exercise sheet into clean, faithful FolioMath LaTeX body markup inside JSON.
 
-TIGHT LOGO, BANNER & FIGURE CROPPING:
-- Bounding boxes use normalized coordinates [ymin, xmin, ymax, xmax] in 0..1000 (0,0 = top-left; 1000,1000 = bottom-right).
-- "headerBanner": If there is a printed university logo/emblem/seal or graphical Arabic/Tifinagh/French header banner, return its TIGHT box covering ONLY the emblem + companion university name text (NO dashed boxes, NO page borders).
-- "figures": For EVERY printed physics diagram, vector drawing, coordinate system, curve, plot, histogram, circuit, or geometric shape, return an entry:
-  - "id": unique id like "fig_1", "fig_2", "fig_3"
-  - "box_2d": VERY TIGHT [ymin, xmin, ymax, xmax] around ONLY the drawing, axis labels, vector names, angles, dashed guides, and its printed "Figure N" label if directly underneath. NEVER include adjacent prose lines or stray words!
-  - "align": "right" if the figure sits to the right of its exercise text on the paper, otherwise "center".
-  - "caption": ONLY if a separate caption is printed OUTSIDE your box_2d crop. Leave omitted if "Figure N" is already inside the crop!
+STRICT RULES:
+1. Transcribe EVERY printed word, heading, exercise, question, subquestion, formula, table, answer line, and footer EXACTLY as printed in the original language (typically French). NEVER omit, summarize, translate, solve, or invent content.
+2. The PHOTO decides the layout. Never borrow a title or filename from another document.
+3. Write ampersands as plain "&" in plain text, titles, subtitles, headers, and footers (NOT "\\&", except inside math environments like tabular/vmatrix/pmatrix).
+4. Ignore fingers, hands, desk background, shadows, folds, handwritten pen marks/answers, and bleed-through text.
+5. Write [illisible] only when a printed word or symbol is genuinely unreadable. NEVER guess missing math.
+6. Keep suspected typos EXACTLY as printed in "latex", and list each in "warnings" with a short verbatim excerpt and concise note.
+7. Output BODY markup only inside "latex" (NO \\documentclass, NO \\usepackage, NO \\begin{document}, NO \\end{document}, NO markdown code fences).
 
-STRUCTURED BLOCK TYPES FOR "layout.blocks" (emit in exact top-to-bottom reading order):
-- { "type": "pageBorder", "style": "solid" | "double" | "thin" } — emit FIRST if a rectangular frame surrounds the entire page.
-- { "type": "header", "leftLines": [...], "rightLines": [...], "leftBox": "none"|"dashed"|"solid", "rightBox": "none"|"dashed"|"solid", "leftLogo": bool, "rightLogo": bool } — for ANY two-column header (e.g. dashed info box on left + logo on right, OR plain university text on left + exam info on right). Never retype text inside the cropped logo!
-- { "type": "logo", "align": "center"|"left"|"right" } — ONLY for a standalone centered graphic banner (no companion text box).
-- { "type": "title", "text": "...", "bold": true, "italic": false, "underline": true } — exact bold/italic/underline flags as printed.
-- { "type": "subtitle", "text": "...", "bold": true, "italic": true, "underline": true } — exact flags as printed.
-- { "type": "meta", "text": "Nom : ........ | Prénom : ........ \\\\ CNE : ........ | N° d'examen : ........" } — preserve student fill-in lines and dots, separating left/right halves with " | " and rows with " \\\\ ".
-- { "type": "columns", "count": 2, "rule": true, "columns": [ [...leftBlocks], [...rightBlocks] ] } — use whenever the body has side-by-side columns (e.g. Q1–5 on left, Q6–10 on right; set "rule": true if there is a vertical divider line).
-- { "type": "exercise", "label": "Exercice 1 : (7 points)", "italic": true, "title": "Optional title", "figureId": "fig_1", "figureAlign": "right", "content": [ ...ALL paragraph, question, displayMath blocks belonging to this exercise... ] } — when a figure sits to the right of an exercise, ATTACH "figureId" AND "figureAlign": "right" directly on that exercise block so our layout places them side by side! Keep exact casing & italic flag (e.g. "EXERCICE 1" or "Exercice 1 : (7 points)").
-- { "type": "question", "prefix": "1°)", "text": "COMPLETE printed question sentence with inline $...$ math" } — CRITICAL: "text" MUST contain the FULL verbatim question text printed after the prefix (NEVER leave "text" empty, NEVER put the question text in "label"!). Keep exact printed prefix ("1.", "1)", "1°)", etc.).
-- { "type": "subquestion", "prefix": "a)", "text": "COMPLETE printed subquestion sentence with inline $...$ math" } — NEVER leave "text" empty!
-- { "type": "checkboxItem", "text": "..." } — NO bullets! Use for stacked checkbox options.
-- { "type": "choiceGrid", "cols": 2, "checkbox": true, "items": ["...", "..."] } — NO bullets! Use whenever checkbox answer choices sit side by side (e.g. 2 per row).
-- { "type": "displayMath", "latex": "...", "tag": "optional" } — standard LaTeX math (use \\begin{vmatrix}...\\end{vmatrix} for determinants, \\begin{pmatrix}...\\end{pmatrix} for matrices, \\begin{cases}...\\end{cases} for systems).
-- { "type": "table", "colAligns": ["l","c",...], "verticalBorders": [true,...], "horizontalBorders": [true,...], "rows": [[...],[...]] }.
-- { "type": "figure", "figureId": "fig_1", "align": "center"|"right", "caption": "..." } — standalone figure NOT attached to an exercise.
-- { "type": "dottedLines", "count": 4 } — full-width blank dotted answer lines below an exercise.
-- { "type": "divider" } — horizontal line across the page.
-- { "type": "paragraph", "text": "..." } — plain prose with inline $...$ math.
-- { "type": "list", "ordered": false, "items": [...] } — ONLY for actual printed bullets/numbers (never checkboxes!).
-- { "type": "callout", "label": "Remarque", "text": "..." }.
-- { "type": "footer", "rule": "none"|"single"|"double", "leftText": "...", "rightText": "..." } — bottom footer line.`;
+TIGHT CROPPING ("headerBanner" and "figures"):
+- Coordinates are normalized [ymin, xmin, ymax, xmax] in 0..1000 (0,0 top-left; 1000,1000 bottom-right).
+- "headerBanner": If the page has a printed university logo/emblem/seal (with optional companion Arabic/Tifinagh/French faculty name), return its TIGHT box covering ONLY the emblem and companion university name (never include dashed info boxes or page borders).
+- "figures": For EVERY printed diagram, vector figure, coordinate axes, curve, plot, histogram, circuit, or geometric drawing, return:
+  - "id": "fig_1", "fig_2", "fig_3", ...
+  - "box_2d": VERY TIGHT box around ONLY the drawing, axis labels, vector names, arrows, and its printed "Figure N" label if directly beneath. Zero stray prose words!
+  - "align": "right" if the figure sits to the right of its exercise text, else "center".
+  - "caption": omit when the printed "Figure N" label is already inside box_2d.
 
-  const prompt = `Analyze page ${params.pageNumber} of ${params.totalPages} and return its COMPLETE, faithful structured layout blocks inside the JSON schema.
-CRITICAL CHECKS:
-1. EVERY "question" and "subquestion" MUST include its FULL verbatim printed sentence inside "text" (never emit just a prefix like "1°)" or "1)" with empty "text"!).
-2. EVERY diagram/figure appearing to the right of an exercise MUST have "align": "right" in "figures" AND its "figureId" + "figureAlign": "right" attached to the matching "exercise" block so they render side by side (never stacked at the bottom!).
-3. Preserve pageBorder, side-by-side header (with dashed box and rightLogo when present), exact bold/italic/underline on title, subtitle, and exercise labels, plain "&" (never "\\&"), columns with rule divider, bullet-free checkboxItem and choiceGrid, dottedLines count, displayMath, tables, and footer with rule.
-4. Use VERY TIGHT bounding boxes for headerBanner and figures so zero stray prose words are included. Ignore fingers, shadows, desk background, and handwriting. Use [illisible] only for truly unreadable math.`;
+SUPPORTED FOLIOMATH LATEX COMMANDS (use in exact top-to-bottom reading order):
+- Full-page frame: \\pageborder  (or \\pageborder{double} / \\pageborder{thin})
+- Two-column header:
+  \\header[box=dashed]{Matière : ... \\\\ Prof : ... \\\\ Date : ...}{\\logo{header}}
+  (omit [box=dashed] if there is no box; put plain text lines separated by \\\\ on left/right when there is no logo box)
+- Standalone centered graphic banner (only when no side-by-side header): \\logo{header}
+- Centered title / subtitle (keep exact bold, italic, underline):
+  \\title{\\underline{\\textbf{Examen}}}
+  \\subtitle{\\underline{\\textbf{\\textit{Magnétostatique & électrostatique}}}}
+- Student fill-in lines (side by side with " | ", rows with " \\\\ "):
+  \\meta{Nom : ................ | Prénom : ................ \\\\ CNE : ................ | N° d'examen : ................}
+- Multi-column body (set [rule] if there is a vertical divider line):
+  \\begin{columns}[rule]{2}
+  ...left column questions...
+  \\columnbreak
+  ...right column questions...
+  \\end{columns}
+- Checkbox answer choices WITHOUT bullets:
+  Stacked: \\checkbox option text
+  Side-by-side grid (2 columns):
+  \\begin{choices}[2]
+  \\item \\square $0$
+  \\item \\square $6$
+  \\end{choices}
+- Exercise heading (preserve exact casing, points, and italic):
+  \\exercice{\\textit{Exercice 1 : (7 points)}}
+  or with subtitle: \\exercice{EXERCICE 1 :}{Cocher la bonne réponse (une seule est vraie).}
+- Figure placement:
+  Put each RIGHT-aligned figure directly BEFORE its matching \\exercice{...} so our renderer puts them side by side:
+  \\begin{figure}[fig_1,right]{}
+  \\end{figure}
+  For centered figures put align=center at the exact spot where it appears.
+- Numbered questions & subquestions: keep exact printed prefix (1.), 1), 1°), a), b)) followed IMMEDIATELY on the same line by the COMPLETE printed sentence!
+- Display math: $$ ... $$ (use \\begin{vmatrix}...\\end{vmatrix} for determinants, \\begin{pmatrix}...\\end{pmatrix} for matrices, \\begin{cases}...\\end{cases} for systems). Keep inline slash like \\Phi(\\vec{E}/S) = a^4 as written.
+- Inline math: $ ... $
+- Tables: \\begin{tabular}{...} ... \\end{tabular} with \\hline where printed.
+- Horizontal divider line: \\hrule
+- Full-width blank dotted answer lines: \\dottedlines{4}
+- Footer at bottom: \\footer[double]{A.U : 2023-2024}{Page 1} (use [single] for one line, omit bracket for no line).`;
+
+  const prompt = `Transcribe page ${params.pageNumber} of ${params.totalPages} faithfully into the JSON fields ("latex", "headerBanner", "figures", "detectedTitle", "warnings").
+Verify before finishing:
+- Every exercise, every question (1°), 2°), 1), 2), 3), etc.), every subquestion, and every formula has its FULL verbatim printed text in "latex".
+- Keep \\pageborder, dashed \\header[box=dashed]{...}{\\logo{header}}, exact bold/italic/underline on title/subtitle/exercises, plain "&" outside math, side-by-side \\begin{figure}[fig_N,right]{}\\end{figure} placed right before its matching \\exercice{...}, columns with [rule], bullet-free choices, \\dottedlines{N}, and \\footer with [single]/[double] rule when present.
+- Use very tight bounding boxes for headerBanner and figures. Ignore fingers, shadows, background, and handwriting.`;
 
   const rawJson = await callGeminiStructuredJson({
     apiKey: params.apiKey,
@@ -668,7 +752,7 @@ CRITICAL CHECKS:
     mediaBase64: params.base64Data,
     mediaMimeType: params.mimeType,
     onRetry: params.onRetry,
-    schema: STRUCTURED_TRANSCRIPTION_SCHEMA,
+    schema: latexSchema,
   });
 
   let parsed: {
