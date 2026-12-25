@@ -765,7 +765,7 @@ function parseLinesIntoBlocks(source: string): DocumentBlock[] {
       }
       const splitLines = (raw: string): string[] =>
         raw
-          .split(/\s*\\\\\s*|\n+/)
+          .split(/\s*\\\\\s*|\s+\\\s+|\n+/)
           .map((s) => s.trim())
           .filter((s) => s.length > 0);
       const leftParsed = extractLogoCommand(splitLines(leftRaw));
@@ -799,7 +799,7 @@ function parseLinesIntoBlocks(source: string): DocumentBlock[] {
       const close = findMatchingBrace(line, open);
       const raw = close !== -1 ? line.slice(open + 1, close).trim() : line.slice(open + 1).trim();
       const parts = raw
-        .split(/\s*\\\\\s*|\n+/)
+        .split(/\s*\\\\\s*|\s+\\\s+|\n+/)
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
       const prev = blocks[blocks.length - 1];
@@ -1386,11 +1386,295 @@ function parseLinesIntoBlocks(source: string): DocumentBlock[] {
 }
 
 /**
+ * Deterministically normalizes LaTeX source so even single-line outputs returned
+ * by fast vision models (no \n between commands, questions, or math blocks) parse
+ * into crisp, properly structured blocks without poisoning math delimiters.
+ */
+export function normalizeLatexSource(raw: string): string {
+  if (!raw) return '';
+  let src = raw.replace(/\r\n/g, '\n');
+
+  // Convert \textsuperscript{...} and \textsubscript{...} so they render cleanly in KaTeX, PDF, DOCX, and TEX
+  src = src.replace(/\\textsuperscript\{([^{}]+)\}/g, '$^{\\text{$1}}$');
+  src = src.replace(/\\textsubscript\{([^{}]+)\}/g, '$_{\\text{$1}}$');
+
+  // Helper: read an optional [...] and N balanced {...} arguments starting at pos
+  const consumeArgs = (
+    text: string,
+    start: number,
+    maxBraces: number,
+    allowBracket: boolean
+  ): number => {
+    let p = start;
+    while (p < text.length && (text[p] === ' ' || text[p] === '\t')) p += 1;
+    if (allowBracket && text[p] === '[') {
+      const closeB = text.indexOf(']', p + 1);
+      if (closeB !== -1) {
+        p = closeB + 1;
+        while (p < text.length && (text[p] === ' ' || text[p] === '\t')) p += 1;
+      }
+    }
+    let taken = 0;
+    while (taken < maxBraces && text[p] === '{') {
+      const closeC = findMatchingBrace(text, p);
+      if (closeC === -1) break;
+      p = closeC + 1;
+      taken += 1;
+      // Only skip horizontal whitespace between chained brace arguments when another '{' immediately follows
+      let look = p;
+      while (look < text.length && (text[look] === ' ' || text[look] === '\t')) look += 1;
+      if (taken < maxBraces && text[look] === '{') {
+        p = look;
+      } else {
+        break;
+      }
+    }
+    return p;
+  };
+
+  // Macros that must sit on their own line at top level (never split inside {...} or math!)
+  const blockCmdSpecs: Array<{
+    cmd: string;
+    braces: number;
+    bracket: boolean;
+    blankAfter: boolean;
+  }> = [
+    { cmd: '\\pageborder', braces: 1, bracket: false, blankAfter: false },
+    { cmd: '\\header', braces: 2, bracket: true, blankAfter: true },
+    { cmd: '\\headerleft', braces: 1, bracket: false, blankAfter: false },
+    { cmd: '\\headerright', braces: 1, bracket: false, blankAfter: true },
+    { cmd: '\\logo', braces: 1, bracket: true, blankAfter: true },
+    { cmd: '\\title', braces: 1, bracket: false, blankAfter: true },
+    { cmd: '\\subtitle', braces: 1, bracket: false, blankAfter: true },
+    { cmd: '\\meta', braces: 1, bracket: false, blankAfter: true },
+    { cmd: '\\exercice', braces: 2, bracket: true, blankAfter: true },
+    { cmd: '\\exercise', braces: 2, bracket: true, blankAfter: true },
+    { cmd: '\\dottedlines', braces: 1, bracket: false, blankAfter: true },
+    { cmd: '\\answerlines', braces: 1, bracket: false, blankAfter: true },
+    { cmd: '\\footer', braces: 2, bracket: true, blankAfter: false },
+    { cmd: '\\hrulefill', braces: 0, bracket: false, blankAfter: true },
+    { cmd: '\\hrule', braces: 0, bracket: false, blankAfter: true },
+    { cmd: '\\newpage', braces: 0, bracket: false, blankAfter: true },
+    { cmd: '\\pagebreak', braces: 0, bracket: false, blankAfter: true },
+    { cmd: '\\columnbreak', braces: 0, bracket: false, blankAfter: true },
+  ];
+
+  const envRe = /^\\(begin|end)\{(figure\*?|graph|diagram|columns|choices|tabular|itemize|enumerate|remarque|callout)\}/i;
+
+  const out: string[] = [];
+  let i = 0;
+  let braceDepth = 0;
+  let inDisplayMath = false;
+  let inInlineMath = false;
+
+  const emitLineBreak = (double = false) => {
+    while (out.length > 0 && (out[out.length - 1] === ' ' || out[out.length - 1] === '\t')) {
+      out.pop();
+    }
+    if (out.length === 0) return;
+    const prev = out[out.length - 1];
+    if (double) {
+      if (prev === '\n\n') return;
+      if (prev === '\n') {
+        out.push('\n');
+      } else {
+        out.push('\n\n');
+      }
+    } else if (prev !== '\n' && prev !== '\n\n') {
+      out.push('\n');
+    }
+  };
+
+  // Skip leading spaces immediately after we inserted a newline
+  const skipSpaces = () => {
+    while (i < src.length && (src[i] === ' ' || src[i] === '\t')) i += 1;
+  };
+
+  while (i < src.length) {
+    const ch = src[i];
+
+    // Inside display math $$...$$, emit verbatim until closing $$
+    if (inDisplayMath) {
+      if (ch === '\\' && src[i + 1] === '$') {
+        out.push('\\$');
+        i += 2;
+        continue;
+      }
+      if (ch === '$' && src[i + 1] === '$') {
+        out.push('$$');
+        i += 2;
+        inDisplayMath = false;
+        emitLineBreak(true);
+        skipSpaces();
+        continue;
+      }
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+
+    // Inside inline math $...$, keep intact until closing $ (or newline guard)
+    if (inInlineMath) {
+      if (ch === '\\' && src[i + 1] === '$') {
+        out.push('\\$');
+        i += 2;
+        continue;
+      }
+      if (ch === '$') {
+        out.push('$');
+        i += 1;
+        inInlineMath = false;
+        if (/^\s*\d{1,2}(?:°[\.\)]?|[\.\)])\s+/.test(src.slice(i))) {
+          emitLineBreak(true);
+          skipSpaces();
+        }
+        continue;
+      }
+      // Guard against an unclosed $ running past a block macro like \exercice or \begin{figure}
+      if (
+        ch === '\\' &&
+        (src.startsWith('\\begin{figure', i) ||
+          src.startsWith('\\exercice{', i) ||
+          src.startsWith('\\exercise{', i) ||
+          src.startsWith('\\footer', i) ||
+          src.startsWith('\\title{', i) ||
+          src.startsWith('\\subtitle{', i))
+      ) {
+        inInlineMath = false;
+        emitLineBreak(true);
+        continue;
+      }
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+
+    // Handle escaped chars
+    if (ch === '\\' && i + 1 < src.length && (src[i + 1] === '$' || src[i + 1] === '{' || src[i + 1] === '}')) {
+      out.push(ch, src[i + 1]);
+      i += 2;
+      continue;
+    }
+
+    // Detect $$ display math opening
+    if (ch === '$' && src[i + 1] === '$' && braceDepth === 0) {
+      emitLineBreak(true);
+      out.push('$$');
+      i += 2;
+      inDisplayMath = true;
+      continue;
+    }
+
+    // Detect single $ inline math opening
+    if (ch === '$' && src[i + 1] !== '$') {
+      out.push('$');
+      i += 1;
+      inInlineMath = true;
+      continue;
+    }
+
+    // At top level (outside {...} braces), detect block-level commands and environments
+    if (braceDepth === 0 && ch === '\\') {
+      const envMatch = src.slice(i).match(envRe);
+      if (envMatch) {
+        const isBegin = envMatch[1].toLowerCase() === 'begin';
+        let endPos = i + envMatch[0].length;
+        if (isBegin) {
+          const envName = envMatch[2].toLowerCase();
+          // Keep optional [opts] and {cols/label} on the same \begin line
+          const maxB = envName === 'tabular' || envName === 'columns' || envName === 'remarque' || envName === 'callout' || envName.startsWith('figure') || envName === 'graph' || envName === 'diagram' ? 1 : 0;
+          endPos = consumeArgs(src, endPos, maxB, true);
+        }
+        emitLineBreak(true);
+        out.push(src.slice(i, endPos).trim());
+        i = endPos;
+        emitLineBreak(false);
+        skipSpaces();
+        continue;
+      }
+
+      // \item / \checkbox start their own lines
+      if (src.startsWith('\\item', i) && !/[a-zA-Z]/.test(src[i + 5] || '')) {
+        emitLineBreak(false);
+        out.push('\\item');
+        i += 5;
+        continue;
+      }
+      if (src.startsWith('\\checkbox', i) && !/[a-zA-Z]/.test(src[i + 9] || '')) {
+        emitLineBreak(false);
+        out.push('\\checkbox');
+        i += 9;
+        continue;
+      }
+
+      let matchedSpec = false;
+      for (const spec of blockCmdSpecs) {
+        if (
+          src.startsWith(spec.cmd, i) &&
+          !/[a-zA-Z]/.test(src[i + spec.cmd.length] || '')
+        ) {
+          const endPos = consumeArgs(src, i + spec.cmd.length, spec.braces, spec.bracket);
+          emitLineBreak(true);
+          out.push(src.slice(i, endPos).trim());
+          i = endPos;
+          emitLineBreak(spec.blankAfter);
+          skipSpaces();
+          matchedSpec = true;
+          break;
+        }
+      }
+      if (matchedSpec) continue;
+    }
+
+    // Track brace depth for inline \textbf{...}, \underline{...}, etc.
+    if (ch === '{') braceDepth += 1;
+    else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
+
+    // Split inline-run-together question prefixes like ". 2°) En déduire" or "). 1) Enoncer" or "}$ 2°)"
+    if (braceDepth === 0 && (ch === ' ' || ch === '\t')) {
+      const rest = src.slice(i).match(/^\s+(\d{1,2}(?:°[\.\)]?|[\.\)]))\s+(?=[A-ZÉÈÊÀÂÎÏÔÛÙÇ$a-zàéèêô])/);
+      if (rest) {
+        const prevSlice = out.slice(Math.max(0, out.length - 6)).join('');
+        if (/[.;:?!)\]$]$/.test(prevSlice.trimEnd())) {
+          // Avoid splitting right after "figure 1." or "Exercice 1."
+          const tail = out.slice(Math.max(0, out.length - 18)).join('').trimEnd();
+          if (!/(?:figure|fig\.?|exercice|exercice|n°|page|du|et|au)\s*$/i.test(tail)) {
+            emitLineBreak(true);
+            out.push(rest[1] + ' ');
+            i += rest[0].length;
+            continue;
+          }
+        }
+      }
+      // Split ", - Redessiner" / "). - Redessiner" when a printed dash item runs inline
+      const dashItem = src.slice(i).match(/^\s+(-\s+[A-ZÉÈÊÀÂÎÏÔÛÙÇ\\])/);
+      if (dashItem) {
+        const prevTrim = out.slice(Math.max(0, out.length - 4)).join('').trimEnd();
+        if (/[.;:,)\]]$/.test(prevTrim)) {
+          emitLineBreak(false);
+          out.push(dashItem[1]);
+          i += dashItem[0].length;
+          continue;
+        }
+      }
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
  * Parses clean LaTeX-flavored document source into structured DocumentBlock[] AST.
  */
 export function parseDocumentSource(source: string): DocumentBlock[] {
   resetBlockIdCounter();
-  return parseLinesIntoBlocks(source);
+  return parseLinesIntoBlocks(normalizeLatexSource(source));
 }
 
 /**

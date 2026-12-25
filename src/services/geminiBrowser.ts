@@ -3,6 +3,7 @@ import {
   type GeminiModelInfo,
   type StyleProfile,
 } from '../core/documentModel';
+import { normalizeLatexSource } from '../core/latexParser';
 import { filterAndRankImageModels } from '../core/modelFilter';
 import {
   countEmptyQuestionBlocks,
@@ -740,7 +741,9 @@ SUPPORTED FOLIOMATH LATEX COMMANDS (use in exact top-to-bottom reading order):
 
   const prompt = `Transcribe page ${params.pageNumber} of ${params.totalPages} faithfully into the JSON fields ("latex", "headerBanner", "figures", "detectedTitle", "warnings").
 Verify before finishing:
+- Put EVERY command, \\pageborder, \\header, \\title, \\subtitle, \\begin{figure}...\\end{figure}, \\exercice, question (1°), 2°), 1), 2), 3)), display equation $$...$$, and \\footer on its OWN line separated by real newlines (\\n) — NEVER join the whole page onto one line!
 - Every exercise, every question (1°), 2°), 1), 2), 3), etc.), every subquestion, and every formula has its FULL verbatim printed text in "latex".
+- Use $1^{\\text{ère}}$ (not \\textsuperscript) and separate header lines with \\\\ (not single \\).
 - Keep \\pageborder, dashed \\header[box=dashed]{...}{\\logo{header}}, exact bold/italic/underline on title/subtitle/exercises, plain "&" outside math, side-by-side \\begin{figure}[fig_N,right]{}\\end{figure} placed right before its matching \\exercice{...}, columns with [rule], bullet-free choices, \\dottedlines{N}, and \\footer with [single]/[double] rule when present.
 - Use very tight bounding boxes for headerBanner and figures. Ignore fingers, shadows, background, and handwriting.`;
 
@@ -802,9 +805,10 @@ Verify before finishing:
         .filter((item): item is DetectedFigureRegion => item !== null)
     : [];
 
-  const cleanLatex = typeof parsed.latex === 'string'
+  const rawLatex = typeof parsed.latex === 'string'
     ? parsed.latex.replace(/^```(?:latex|tex)?\s*/i, '').replace(/\s*```$/, '').trim()
     : undefined;
+  const cleanLatex = rawLatex ? normalizeLatexSource(rawLatex) : undefined;
 
   const layout =
     parsed.layout && Array.isArray(parsed.layout.blocks) && parsed.layout.blocks.length > 0

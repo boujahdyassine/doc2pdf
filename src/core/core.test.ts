@@ -642,3 +642,33 @@ test('prevents dropped question text, pairs unreferenced figures with exercises,
   assert.equal(pages.length, 1);
   assert.ok(pages[0].blocks.some((b) => b.type === 'displayMath' && b.latex === '\\Phi(\\vec{E}/S) = a^4'));
 });
+
+test('single-line gemini-helium LaTeX output normalizes into crisp structured blocks (image_67d88857)', () => {
+  const singleLine = `\\pageborder \\header[box=dashed]{\\textbf{Matière : Magnétostatique & Électrostatique} \\ \\textbf{Prof :} A. Hamine \\ \\textbf{Filières :} 1\\textsuperscript{ère} année MIP et PC / \\underline{\\textbf{\\textit{Durée : 1h30mim}}} \\ \\textbf{Date :} 30/05/2024}{\\logo{page_1_logo}} \\title{\\underline{\\textbf{Examen}}} \\subtitle{\\underline{\\textbf{\\textit{Magnétostatique & électrostatique}}}} \\begin{figure}[page_1_fig_1,right]{} \\end{figure} \\exercice{\\textit{Exercice 1 : (7 points)}} On considère un segment de longueur $2a$, portant une densité linéique de charge $\\lambda$ homogène et positive et de centre O. \\textit{(Voir figure 1)}. 1°) Montrer que le champ électrostatique au point M s’écrit comme suit : $$\\vec{E}(x) = \\frac{\\lambda}{2\\pi\\varepsilon_0 x} \\frac{a}{\\sqrt{a^2+x^2}} \\overrightarrow{u_x} \\quad \\text{Avec : } OM = x$$ 2°) En déduire en ce point M, le champ créé par un fil infini. \\begin{figure}[page_1_fig_2,right]{} \\end{figure} \\exercice{\\underline{\\textbf{\\textit{Exercice 2 : (7 points)}}}} On considère la surface fermée d’un cube d’arête a placé d’une région de l’espace ou règne un champ électrostatique $\\vec{E} = x^2 \\vec{i}$ ; \\textit{(Voir figure 2)}. 1) Enoncer le théorème de gauss. 2) En utilisant ce théorème, calculer le flux du champ électrostatique à travers la surface totale du cube, et montrer qu’il vaut : $$\\Phi(\\vec{E}/S) = a^4$$ 3) En déduire la charge intérieure q du cube. \\begin{figure}[page_1_fig_3,right]{} \\end{figure} \\exercice{\\underline{\\textbf{\\textit{Exercice 3 : (6 points)}}}} 1) Donner la loi de Biot & Savart pour le calcul du champ magnétique $\\vec{B}$ dans le cas d’un fil filiforme en fonction de $\\overrightarrow{PM}$, $I \\overrightarrow{dl}$ et les autres constantes ; \\textit{(Utiliser la figure 1)}. 2) A partir des différents procédés techniques énoncés en cours, - Redessiner \\underline{la figure 3}, dans votre copie d’examen. \\footer[double]{A.U : 2023-2024}{Page 1}`;
+
+  const blocks = parseDocumentSource(singleLine);
+  assert.equal(blocks[0].type, 'pageBorder');
+
+  const hdr = blocks.find((b) => b.type === 'headerBlock');
+  assert.ok(hdr && hdr.type === 'headerBlock');
+  if (hdr && hdr.type === 'headerBlock') {
+    assert.equal(hdr.leftBox, 'dashed');
+    assert.equal(hdr.left.length, 4, 'Single-backslash separators in header must split into 4 lines');
+    assert.equal(hdr.rightLogoAssetId, 'page_1_logo');
+    assert.ok(!hdr.left.join(' ').includes('\\textsuperscript'), 'textsuperscript must be converted');
+  }
+
+  assert.ok(blocks.some((b) => b.type === 'title'));
+  assert.ok(blocks.some((b) => b.type === 'subtitle'));
+  assert.equal(blocks.filter((b) => b.type === 'figure').length, 3);
+  assert.equal(blocks.filter((b) => b.type === 'exercise').length, 3);
+  assert.ok(blocks.some((b) => b.type === 'question' && b.rawPrefix === '1°)'));
+  assert.ok(blocks.some((b) => b.type === 'question' && b.rawPrefix === '2°)'));
+  assert.equal(blocks.filter((b) => b.type === 'displayMath').length, 2);
+  const ftr = blocks.find((b) => b.type === 'footerBlock');
+  assert.ok(ftr && ftr.type === 'footerBlock' && ftr.rule === 'double' && ftr.left === 'A.U : 2023-2024' && ftr.right === 'Page 1');
+
+  const pages = paginateBlocks(blocks, DEFAULT_STYLE_PROFILE, true);
+  assert.equal(pages.length, 1);
+});
+
