@@ -83,6 +83,7 @@ export function latexMathToTypst(rawLatex: string, displayMode = false): string 
     .replace(/\\vect\{([^}]+)\}/g, '\\vec{$1}')
     .replace(/\\disp\b/g, '\\displaystyle')
     .replace(/\\d?frac\s*([0-9a-zA-Z])\s*([0-9a-zA-Z])/g, '\\frac{$1}{$2}')
+    .replace(/\\\//g, '/')
     .replace(/\\&/g, '&');
 
   // Replace left-superscript transpose like {^t}(A) or {}^{t}A with a marker tex2typst won't turn into #none^t
@@ -102,17 +103,17 @@ export function latexMathToTypst(rawLatex: string, displayMode = false): string 
     return `#text(style: "italic", "${escapeTypstStringLiteral(rawLatex)}")`;
   }
 
-  // Post-process markers and fix known tex2typst quirks
+  // Post-process markers and fix known tex2typst quirks.
+  // Keep "\/" untouched so inline slashes like \Phi(\vec{E}/S) stay inline instead of becoming vertical fractions!
   converted = converted
     .replace(/"ILLISIBLE_TOKEN"/g, '#text(fill: rgb("#8b2635"), size: 0.85em, "[illisible]")')
     .replace(/"TRANSPOSE_OPEN_TOKEN"\s*\(/g, '""^t (')
     .replace(/"TRANSPOSE_TOKEN"/g, '""^t ')
     .replace(/#none\^/g, '""^')
     .replace(/\\&/g, '&')
-    .replace(/\\\//g, '/')
     .replace(/arrow\(([a-zA-Z0-9_]+)\s*([a-zA-Z0-9_]+)\)/g, 'arrow($1 $2)');
 
-  // Fix Typst syntax edge case: `dot` or `arrow(u_x)` trailing/empty args
+  // Fix Typst syntax edge case: `vec(` -> `arrow(`
   converted = converted.replace(/\bvec\(/g, 'arrow(');
 
   // Strip stray outer dollar delimiters if any
@@ -195,14 +196,15 @@ function renderHeaderBox(
 ): string {
   const parts: string[] = [];
   if (logoVirtualPath) {
-    parts.push(`#image("${logoVirtualPath}", width: 96%, height: 18mm, fit: "contain")`);
+    parts.push(`#image("${logoVirtualPath}", width: 98%, height: 19mm, fit: "contain")`);
   }
   if (lines.length > 0) {
     const joined = lines.map((l) => renderTypstInline(l)).join(' \\\n    ');
     parts.push(joined);
   }
   const inner = parts.length > 0 ? parts.join(' \\\n    ') : ' ';
-  const aligned = `#align(${align})[\n    ${inner}\n  ]`;
+  const sized = `#text(size: 0.91em)[${inner}]`;
+  const aligned = `#align(${align})[\n    ${sized}\n  ]`;
   if (boxStyle === 'dashed') {
     return `#block(width: 100%, inset: (x: 7pt, y: 5.5pt), stroke: (dash: "dashed", thickness: 0.75pt, paint: rgb("${accentColor}")))[\n  ${aligned}\n]`;
   }
@@ -310,7 +312,7 @@ function renderFigureBlock(
   inRightColumn = false
 ): string {
   const virtualPath = block.assetId ? assetMap.get(block.assetId) : undefined;
-  const maxH = inRightColumn ? '48mm' : '58mm';
+  const maxH = inRightColumn ? '44mm' : '46mm';
   const caption = block.caption ? unescapeTextPunctuation(block.caption).trim() : '';
 
   if (virtualPath) {
@@ -407,7 +409,7 @@ function renderSingleBlock(
         useStyleOverride && style.showHeaderRule
           ? `\n#v(2pt)\n#line(length: 100%, stroke: 0.6pt + luma(150))`
           : '';
-      return `#block(width: 100%, above: 0pt, below: 5pt)[\n#grid(\n  columns: (52%, 1fr),\n  column-gutter: 12pt,\n  align: horizon,\n  [${leftCell}],\n  [${rightCell}]\n)${ruleBelow}\n]`;
+      return `#block(width: 100%, above: 0pt, below: 6pt)[\n#grid(\n  columns: (48%, 1fr),\n  column-gutter: 12pt,\n  align: horizon,\n  [${leftCell}],\n  [${rightCell}]\n)${ruleBelow}\n]`;
     }
 
     case 'title': {
@@ -567,8 +569,8 @@ function renderBlockSequence(
           j += 1;
           continue;
         }
-        // Keep up to 6 content blocks beside the right-side figure so layouts stay balanced
-        if (beside.length >= 6) break;
+        // Keep up to 8 content blocks beside the right-side figure so the full exercise sits alongside its diagram
+        if (beside.length >= 8) break;
         beside.push(next);
         j += 1;
       }
@@ -580,9 +582,45 @@ function renderBlockSequence(
           .join('\n\n');
         const rightCode = renderFigureBlock(blk, assetMap, true);
         parts.push(
-          `#block(width: 100%, above: 2pt, below: 3pt)[\n#grid(\n  columns: (1fr, 34%),\n  column-gutter: 11pt,\n  align: (top, center + horizon),\n  [\n${leftCode}\n  ],\n  [\n${rightCode}\n  ]\n)\n]`
+          `#block(width: 100%, above: 3pt, below: 4pt)[\n#grid(\n  columns: (1fr, 36%),\n  column-gutter: 12pt,\n  align: (top, center + horizon),\n  [\n${leftCode}\n  ],\n  [\n${rightCode}\n  ]\n)\n]`
         );
         i = j;
+        continue;
+      }
+    }
+
+    // Handle an exercise immediately followed by a right-aligned figure (without hoisting)
+    if (blk.type === 'exercise') {
+      let figIdx = -1;
+      for (let k = i + 1; k < blocks.length && k <= i + 7; k += 1) {
+        const cand = blocks[k];
+        if (
+          cand.type === 'exercise' ||
+          cand.type === 'footerBlock' ||
+          cand.type === 'pageBorder' ||
+          cand.type === 'pageBreak' ||
+          cand.type === 'divider' ||
+          cand.type === 'columns'
+        ) {
+          break;
+        }
+        if (cand.type === 'figure' && cand.align === 'right') {
+          figIdx = k;
+          break;
+        }
+      }
+      if (figIdx !== -1) {
+        const beside = blocks.slice(i, figIdx);
+        const figBlk = blocks[figIdx] as Extract<DocumentBlock, { type: 'figure' }>;
+        const leftCode = beside
+          .map((b) => renderSingleBlock(b, style, useStyleOverride, assetMap))
+          .filter(Boolean)
+          .join('\n\n');
+        const rightCode = renderFigureBlock(figBlk, assetMap, true);
+        parts.push(
+          `#block(width: 100%, above: 3pt, below: 4pt)[\n#grid(\n  columns: (1fr, 36%),\n  column-gutter: 12pt,\n  align: (top, center + horizon),\n  [\n${leftCode}\n  ],\n  [\n${rightCode}\n  ]\n)\n]`
+        );
+        i = figIdx + 1;
         continue;
       }
     }
@@ -731,16 +769,16 @@ export function generateTypstDocument(params: {
 #set math.equation(numbering: none)
 #show math.equation.where(block: true): set block(above: 0.45em, below: 0.45em)
 
-// Auto-fit a photographed page onto exactly 1 A4 sheet without cutting content.
-// Tries gentler font & leading steps first, falling back to proportional scale only if needed.
+// Auto-fit a photographed page onto exactly 1 A4 sheet without cutting content or double-shrinking text.
+// First tries gentle single-stage font/leading steps; only falls back to ONE unified proportional scale if needed.
 #let fit-a4-page(target-h, base-pt, base-lead, body) = layout(size => {
   let render-at(factor, w) = {
     set text(size: base-pt * factor)
-    set par(leading: base-lead * calc.max(0.78, factor), spacing: 0.62em * calc.max(0.74, factor))
+    set par(leading: base-lead * calc.max(0.84, factor), spacing: 0.60em * calc.max(0.80, factor))
     block(width: w, body)
   }
   let chosen = none
-  for f in (1.0, 0.96, 0.92, 0.88, 0.84, 0.80, 0.76, 0.72, 0.68) {
+  for f in (1.0, 0.96, 0.92, 0.89, 0.86, 0.83, 0.80, 0.77, 0.74) {
     let candidate = render-at(f, size.width)
     if measure(width: size.width, candidate).height <= target-h {
       chosen = candidate
@@ -750,10 +788,10 @@ export function generateTypstDocument(params: {
   if chosen != none {
     chosen
   } else {
-    let smallest = render-at(0.68, size.width)
-    let h = measure(width: size.width, smallest).height
-    let s = calc.max(0.55, calc.min(1.0, (target-h / h) * 0.985))
-    let scaled-body = render-at(0.68, size.width / s)
+    let ref-body = render-at(0.90, size.width)
+    let h = measure(width: size.width, ref-body).height
+    let s = calc.max(0.62, calc.min(1.0, (target-h / h) * 0.985))
+    let scaled-body = render-at(0.90, size.width / s)
     scale(x: s * 100%, y: s * 100%, origin: top + left, reflow: true)[#scaled-body]
   }
 })`;

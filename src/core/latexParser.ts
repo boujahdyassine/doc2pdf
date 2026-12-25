@@ -1359,8 +1359,8 @@ function parseLinesIntoBlocks(source: string): DocumentBlock[] {
       continue;
     }
 
-    // Question: 1. ..., 1) ..., Q1. ..., Question 1 : ...
-    const qMatch = line.match(/^(?:(Question\s+\d+)\s*[:.]\s*|(\d+)([\.\)])\s+)(.+)$/i);
+    // Question: 1. ..., 1) ..., 1°) ..., Q1. ..., Question 1 : ...
+    const qMatch = line.match(/^(?:(Question\s+\d+)\s*[:.]\s*|(\d+)(°[\.\)]?|[\.\)])\s+)(.+)$/i);
     if (qMatch) {
       flushParagraph();
       const label = qMatch[1] ? qMatch[1] : qMatch[2];

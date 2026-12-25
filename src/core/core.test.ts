@@ -574,3 +574,94 @@ test('structuredLayoutToSource strips XML control chars and maps alias block/fie
   assert.ok(src.includes('\\footer[single]{A.U : 2024}{Page 1}'));
 });
 
+test('prevents dropped question text, pairs unreferenced figures with exercises, keeps inline slash, and parses 1°)', async () => {
+  const { structuredLayoutToSource, countEmptyQuestionBlocks } = await import('./structuredLayout');
+  const { generateTypstDocument, latexMathToTypst } = await import('./typstGenerator');
+  const tinyPng =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+  // Inline slash in \Phi(\vec{E}/S) must stay "\/" in Typst so it never turns into a tall fraction
+  const fluxTypst = latexMathToTypst('\\Phi(\\vec{E}/S) = a^4');
+  assert.ok(fluxTypst.includes('\\/'), `Expected inline slash \\/ in ${fluxTypst}`);
+
+  // Empty question detection
+  const badStats = countEmptyQuestionBlocks({
+    blocks: [
+      {
+        type: 'exercise',
+        label: 'Exercice 1',
+        content: [
+          { type: 'question', prefix: '1°)' },
+          { type: 'question', prefix: '2°)' },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(badStats, { total: 2, empty: 2 });
+
+  // Fallbacks for question text (label, statement, nested content array) + figure hoisting & auto-pairing
+  const figMap = new Map<string, { assetId: string; align: 'center' | 'right'; caption?: string }>([
+    ['fig_1', { assetId: 'p1_fig_1', align: 'right' }],
+    ['fig_2', { assetId: 'p1_fig_2', align: 'right' }],
+  ]);
+  const src = structuredLayoutToSource(
+    {
+      blocks: [
+        { type: 'pageBorder', style: 'solid' },
+        {
+          type: 'exercise',
+          label: 'Exercice 1 : (7 points)',
+          italic: true,
+          content: [
+            { type: 'paragraph', text: 'On considère un segment de longueur 2a.' },
+            { type: 'question', prefix: '1°)', label: 'Montrer que le champ s’écrit :' } as never,
+            { type: 'figure', figureId: 'fig_1', align: 'right' },
+            {
+              type: 'question',
+              prefix: '2°)',
+              content: [{ type: 'paragraph', text: 'En déduire le champ créé par un fil infini.' }],
+            } as never,
+          ],
+        } as never,
+        {
+          type: 'exercise',
+          label: 'Exercice 2 : (7 points)',
+          content: [
+            { type: 'question', prefix: '1)', statement: 'Enoncer le théorème de Gauss.' } as never,
+          ],
+        } as never,
+      ],
+    },
+    {
+      logoAssetId: undefined,
+      figureIdMap: figMap,
+      orderedFigures: [
+        { assetId: 'p1_fig_1', align: 'right' },
+        { assetId: 'p1_fig_2', align: 'right' },
+      ],
+    }
+  );
+
+  assert.ok(src.includes('1°) Montrer que le champ s’écrit :'));
+  assert.ok(src.includes('2°) En déduire le champ créé par un fil infini.'));
+  assert.ok(src.includes('1) Enoncer le théorème de Gauss.'));
+
+  const fig1Idx = src.indexOf('p1_fig_1');
+  const ex1Idx = src.indexOf('Exercice 1');
+  const fig2Idx = src.indexOf('p1_fig_2');
+  const ex2Idx = src.indexOf('Exercice 2');
+  assert.ok(fig1Idx !== -1 && fig1Idx < ex1Idx, 'Hoisted right figure must appear before Exercice 1');
+  assert.ok(fig2Idx !== -1 && fig2Idx > ex1Idx && fig2Idx < ex2Idx, 'Unreferenced fig_2 must auto-pair before Exercice 2');
+
+  const parsed = parseDocumentSource(src);
+  const q1 = parsed.find((b) => b.type === 'question' && b.rawPrefix === '1°)');
+  assert.ok(q1, '1°) must parse as a question block');
+
+  const typstOut = generateTypstDocument({
+    source: src,
+    style: DEFAULT_STYLE_PROFILE,
+    assets: { p1_fig_1: tinyPng, p1_fig_2: tinyPng },
+    autoFitOnePage: true,
+  });
+  assert.ok(!typstOut.typstSource.includes('render-at(0.68'), 'Must not double-shrink text from 0.68x baseline');
+});

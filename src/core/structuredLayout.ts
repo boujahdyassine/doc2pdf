@@ -220,7 +220,20 @@ function emitLeafBlock(
   const anyBlk = block as unknown as Record<string, unknown>;
   const normalizedType = normalizeBlockType(String(block.type || ''));
   const textFallback = () =>
-    pickFirstString(block.text, anyBlk.body, anyBlk.value, anyBlk.content, anyBlk.latex);
+    pickFirstString(
+      block.text,
+      anyBlk.body,
+      anyBlk.value,
+      anyBlk.content,
+      anyBlk.statement,
+      anyBlk.prompt,
+      anyBlk.question,
+      anyBlk.enonce,
+      anyBlk.description,
+      anyBlk.label,
+      anyBlk.title,
+      anyBlk.latex
+    );
 
   switch (normalizedType) {
     case 'pageBorder': {
@@ -285,14 +298,77 @@ function emitLeafBlock(
       return `${hashes} ${txt}`;
     }
     case 'question': {
-      const prefix = unescapeTextPunctuation((block.prefix || '1.').trim());
-      const txt = unescapeTextPunctuation(textFallback());
-      return `${prefix} ${txt}`.trim();
+      const prefix = unescapeTextPunctuation(
+        pickFirstString(block.prefix, anyBlk.number, anyBlk.num) || '1.'
+      );
+      let txt = unescapeTextPunctuation(
+        pickFirstString(
+          block.text,
+          anyBlk.body,
+          anyBlk.value,
+          anyBlk.statement,
+          anyBlk.prompt,
+          anyBlk.question,
+          anyBlk.enonce,
+          anyBlk.description,
+          anyBlk.label,
+          anyBlk.title,
+          anyBlk.latex
+        )
+      );
+      // If Gemini placed nested child blocks inside question.content, flatten them instead of dropping them
+      const nestedContent = Array.isArray(anyBlk.content)
+        ? (anyBlk.content as StructuredLeafBlock[])
+        : null;
+      if (typeof anyBlk.content === 'string' && !txt) {
+        txt = unescapeTextPunctuation(anyBlk.content.trim());
+      }
+      if (!nestedContent || nestedContent.length === 0) {
+        return `${prefix} ${txt}`.trim();
+      }
+      const nestedParts = nestedContent
+        .map((child) =>
+          emitLeafBlock(child, logoAssetId, figureIdMap, fallbackFigures, usedFigures)
+        )
+        .filter(Boolean);
+      const firstLine = txt ? `${prefix} ${txt}`.trim() : `${prefix} ${nestedParts.shift() || ''}`.trim();
+      return [firstLine, ...nestedParts].filter(Boolean).join('\n\n');
     }
     case 'subquestion': {
-      const prefix = unescapeTextPunctuation((block.prefix || 'a)').trim());
-      const txt = unescapeTextPunctuation(textFallback());
-      return `${prefix} ${txt}`.trim();
+      const prefix = unescapeTextPunctuation(
+        pickFirstString(block.prefix, anyBlk.number, anyBlk.num) || 'a)'
+      );
+      let txt = unescapeTextPunctuation(
+        pickFirstString(
+          block.text,
+          anyBlk.body,
+          anyBlk.value,
+          anyBlk.statement,
+          anyBlk.prompt,
+          anyBlk.question,
+          anyBlk.enonce,
+          anyBlk.description,
+          anyBlk.label,
+          anyBlk.title,
+          anyBlk.latex
+        )
+      );
+      const nestedContent = Array.isArray(anyBlk.content)
+        ? (anyBlk.content as StructuredLeafBlock[])
+        : null;
+      if (typeof anyBlk.content === 'string' && !txt) {
+        txt = unescapeTextPunctuation(anyBlk.content.trim());
+      }
+      if (!nestedContent || nestedContent.length === 0) {
+        return `${prefix} ${txt}`.trim();
+      }
+      const nestedParts = nestedContent
+        .map((child) =>
+          emitLeafBlock(child, logoAssetId, figureIdMap, fallbackFigures, usedFigures)
+        )
+        .filter(Boolean);
+      const firstLine = txt ? `${prefix} ${txt}`.trim() : `${prefix} ${nestedParts.shift() || ''}`.trim();
+      return [firstLine, ...nestedParts].filter(Boolean).join('\n\n');
     }
     case 'checkboxItem': {
       const txt = unescapeTextPunctuation(textFallback());
@@ -455,9 +531,26 @@ export function structuredLayoutToSource(
     }
 
     if (normType === 'exercise') {
-      const exBlk = blk as StructuredExerciseBlock & { blocks?: StructuredLeafBlock[]; children?: StructuredLeafBlock[] };
+      const exBlk = blk as StructuredExerciseBlock & {
+        blocks?: StructuredLeafBlock[];
+        children?: StructuredLeafBlock[];
+        italic?: boolean;
+        underline?: boolean;
+        bold?: boolean;
+      };
       const label = unescapeTextPunctuation((exBlk.label || '').trim());
       const title = exBlk.title ? unescapeTextPunctuation(exBlk.title.trim()) : '';
+      const children = Array.isArray(exBlk.content)
+        ? exBlk.content
+        : Array.isArray(exBlk.blocks)
+          ? exBlk.blocks
+          : Array.isArray(exBlk.children)
+            ? exBlk.children
+            : [];
+
+      const hoistedFigures: string[] = [];
+      const bodyChunks: string[] = [];
+
       const figResolved = exBlk.figureId
         ? resolveFigureAssetId(
             exBlk.figureId,
@@ -470,19 +563,41 @@ export function structuredLayoutToSource(
       if (figResolved) {
         const align = exBlk.figureAlign === 'center' ? 'center' : figResolved.align || 'right';
         const cap = unescapeTextPunctuation((exBlk.figureCaption || '').trim());
-        chunks.push(`\\begin{figure}[${figResolved.assetId},${align}]{${cap}}\n\\end{figure}`);
+        if (align === 'right') {
+          hoistedFigures.push(`\\begin{figure}[${figResolved.assetId},right]{${cap}}\n\\end{figure}`);
+        } else {
+          bodyChunks.push(`\\begin{figure}[${figResolved.assetId},center]{${cap}}\n\\end{figure}`);
+        }
       }
-      if (label) {
-        chunks.push(title ? `\\exercice{${label}}{${title}}` : `\\exercice{${label}}`);
-      }
-      const children = Array.isArray(exBlk.content)
-        ? exBlk.content
-        : Array.isArray(exBlk.blocks)
-          ? exBlk.blocks
-          : Array.isArray(exBlk.children)
-            ? exBlk.children
-            : [];
+
       for (const child of children) {
+        const childType = normalizeBlockType(String(child?.type || ''));
+        if (childType === 'figure') {
+          const childFigResolved = resolveFigureAssetId(
+            child.figureId,
+            options.figureIdMap,
+            options.orderedFigures,
+            usedFigures
+          );
+          const refId = childFigResolved?.assetId || child.figureId || 'fig_1';
+          const align =
+            child.align === 'right' || childFigResolved?.align === 'right'
+              ? 'right'
+              : 'center';
+          const cap = unescapeTextPunctuation((child.caption || '').trim());
+          const desc = unescapeTextPunctuation((child.description || '').trim());
+          const figStr =
+            desc && !childFigResolved
+              ? `\\begin{figure}[${refId},${align}]{${cap}}\n${desc}\n\\end{figure}`
+              : `\\begin{figure}[${refId},${align}]{${cap}}\n\\end{figure}`;
+          // Hoist right-aligned figures before their own exercise so they render beside it (never beside the next exercise!)
+          if (align === 'right' && hoistedFigures.length === 0) {
+            hoistedFigures.push(figStr);
+          } else {
+            bodyChunks.push(figStr);
+          }
+          continue;
+        }
         const rendered = emitLeafBlock(
           child,
           options.logoAssetId,
@@ -490,8 +605,15 @@ export function structuredLayoutToSource(
           options.orderedFigures,
           usedFigures
         );
-        if (rendered) chunks.push(rendered);
+        if (rendered) bodyChunks.push(rendered);
       }
+
+      chunks.push(...hoistedFigures);
+      if (label) {
+        const styledLabel = exBlk.italic && !/^\\textit\{/.test(label) ? `\\textit{${label}}` : label;
+        chunks.push(title ? `\\exercice{${styledLabel}}{${title}}` : `\\exercice{${styledLabel}}`);
+      }
+      chunks.push(...bodyChunks);
       continue;
     }
 
@@ -510,14 +632,106 @@ export function structuredLayoutToSource(
     chunks.unshift(`\\logo{${options.logoAssetId}}`);
   }
 
-  // Append any unreferenced cropped figures rather than silently losing them
-  for (const fig of options.orderedFigures) {
-    if (!usedFigures.has(fig.assetId)) {
-      chunks.push(`\\begin{figure}[${fig.assetId},${fig.align}]{}\n\\end{figure}`);
+  // For any unreferenced cropped figures, try to pair each with its matching Exercice N or "(Voir figure N)"
+  // instead of dumping them stacked at the bottom of the page!
+  const remainingFigures = options.orderedFigures.filter((fig) => !usedFigures.has(fig.assetId));
+  for (let fi = 0; fi < remainingFigures.length; fi += 1) {
+    const fig = remainingFigures[fi];
+    const figNumMatch =
+      fig.assetId.match(/fig[_-]?(\d+)/i) ||
+      (fig.caption || '').match(/figure\s*(\d+)/i);
+    const figNum = figNumMatch ? Number(figNumMatch[1]) : fi + 1;
+    const figBlock = `\\begin{figure}[${fig.assetId},${fig.align}]{}\n\\end{figure}`;
+
+    let insertIdx = -1;
+    // Prefer matching \exercice{Exercice N ...}
+    if (figNum >= 1) {
+      const exRe = new RegExp(`^\\\\exercice\\{(?:\\\\textit\\{)?\\s*exercice\\s+${figNum}\\b`, 'i');
+      insertIdx = chunks.findIndex((c) => exRe.test(c.trim()));
+      if (insertIdx === -1) {
+        // Or match the exercise preceding the chunk mentioning "(Voir figure N)" / "figure N"
+        const refRe = new RegExp(`figure\\s*${figNum}\\b`, 'i');
+        const refIdx = chunks.findIndex((c) => refRe.test(c));
+        if (refIdx !== -1) {
+          for (let k = refIdx; k >= 0; k -= 1) {
+            if (chunks[k].trim().startsWith('\\exercice{')) {
+              insertIdx = k;
+              break;
+            }
+          }
+          if (insertIdx === -1) insertIdx = refIdx;
+        }
+      }
+    }
+
+    if (insertIdx !== -1) {
+      chunks.splice(insertIdx, 0, figBlock);
+    } else {
+      chunks.push(figBlock);
     }
   }
 
   return chunks.join('\n\n').trim();
+}
+
+/**
+ * Counts question/subquestion blocks whose body text is completely missing.
+ * Used to catch malformed model responses early and ask the user to retry instead of rendering blank labels.
+ */
+export function countEmptyQuestionBlocks(layout: StructuredPageLayout | undefined): {
+  total: number;
+  empty: number;
+} {
+  let total = 0;
+  let empty = 0;
+
+  const inspectLeaf = (blk: unknown) => {
+    if (!blk || typeof blk !== 'object') return;
+    const rec = blk as Record<string, unknown>;
+    const norm = normalizeBlockType(String(rec.type || ''));
+    if (norm === 'question' || norm === 'subquestion') {
+      total += 1;
+      const text = pickFirstString(
+        rec.text,
+        rec.body,
+        rec.value,
+        rec.content,
+        rec.statement,
+        rec.prompt,
+        rec.question,
+        rec.enonce,
+        rec.description,
+        rec.label,
+        rec.title,
+        rec.latex
+      );
+      const hasNested = Array.isArray(rec.content) && rec.content.length > 0;
+      if (!text && !hasNested) empty += 1;
+    }
+  };
+
+  for (const blk of layout?.blocks || []) {
+    if (!blk || typeof blk !== 'object') continue;
+    const rec = blk as unknown as Record<string, unknown>;
+    const norm = normalizeBlockType(String(rec.type || ''));
+    if (norm === 'columns' && Array.isArray(rec.columns)) {
+      for (const col of rec.columns) {
+        if (Array.isArray(col)) col.forEach(inspectLeaf);
+      }
+    } else if (norm === 'exercise') {
+      const children = Array.isArray(rec.content)
+        ? rec.content
+        : Array.isArray(rec.blocks)
+          ? rec.blocks
+          : Array.isArray(rec.children)
+            ? rec.children
+            : [];
+      children.forEach(inspectLeaf);
+    } else {
+      inspectLeaf(blk);
+    }
+  }
+  return { total, empty };
 }
 
 const PAGE_MARKER_RE = /^%\s*---\s*Page\s+\d+(?::\s*.*?)?\s*---\s*$/i;
@@ -705,23 +919,46 @@ const LEAF_BLOCK_SCHEMA: Record<string, unknown> = {
     rightBox: { type: 'string', enum: ['none', 'dashed', 'solid'] },
     leftLogo: { type: 'boolean' },
     rightLogo: { type: 'boolean' },
-    align: { type: 'string', enum: ['left', 'center', 'right'] },
-    figureId: { type: 'string' },
+    align: {
+      type: 'string',
+      enum: ['left', 'center', 'right'],
+      description: 'Use "right" whenever the diagram sits to the right of its exercise text on the paper.',
+    },
+    figureId: {
+      type: 'string',
+      description: 'ID matching an entry in top-level "figures" (e.g. "fig_1").',
+    },
     caption: { type: 'string' },
     description: { type: 'string' },
-    text: { type: 'string' },
+    text: {
+      type: 'string',
+      description:
+        'REQUIRED full verbatim printed text (with inline $...$ math) for paragraph, question, subquestion, checkboxItem, title, subtitle, meta, heading, and callout blocks. NEVER leave empty!',
+    },
     bold: { type: 'boolean' },
     italic: { type: 'boolean' },
     underline: { type: 'boolean' },
     level: { type: 'integer' },
-    label: { type: 'string' },
-    title: { type: 'string' },
-    prefix: { type: 'string' },
+    label: {
+      type: 'string',
+      description: 'ONLY for exercise heading (e.g. "Exercice 1 : (7 points)") or callout heading (e.g. "Remarque"). NEVER put question body text here.',
+    },
+    title: {
+      type: 'string',
+      description: 'Optional subtitle on an exercise heading only.',
+    },
+    prefix: {
+      type: 'string',
+      description: 'Printed question/subquestion prefix only, e.g. "1.", "1)", "1°)", "a)".',
+    },
     cols: { type: 'integer' },
     checkbox: { type: 'boolean' },
     ordered: { type: 'boolean' },
     items: { type: 'array', items: { type: 'string' } },
-    latex: { type: 'string' },
+    latex: {
+      type: 'string',
+      description: 'Standard LaTeX formula for displayMath blocks only (no surrounding $$).',
+    },
     tag: { type: 'string' },
     colAligns: { type: 'array', items: { type: 'string', enum: ['l', 'c', 'r'] } },
     verticalBorders: { type: 'array', items: { type: 'boolean' } },

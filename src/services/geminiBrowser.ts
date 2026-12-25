@@ -5,6 +5,7 @@ import {
 } from '../core/documentModel';
 import { filterAndRankImageModels } from '../core/modelFilter';
 import {
+  countEmptyQuestionBlocks,
   STRUCTURED_TRANSCRIPTION_SCHEMA,
   type StructuredPageLayout,
 } from '../core/structuredLayout';
@@ -637,9 +638,9 @@ STRUCTURED BLOCK TYPES FOR "layout.blocks" (emit in exact top-to-bottom reading 
 - { "type": "subtitle", "text": "...", "bold": true, "italic": true, "underline": true } — exact flags as printed.
 - { "type": "meta", "text": "Nom : ........ | Prénom : ........ \\\\ CNE : ........ | N° d'examen : ........" } — preserve student fill-in lines and dots, separating left/right halves with " | " and rows with " \\\\ ".
 - { "type": "columns", "count": 2, "rule": true, "columns": [ [...leftBlocks], [...rightBlocks] ] } — use whenever the body has side-by-side columns (e.g. Q1–5 on left, Q6–10 on right; set "rule": true if there is a vertical divider line).
-- { "type": "exercise", "label": "Exercice 1 : (7 points)", "title": "Optional title", "figureId": "fig_1", "figureAlign": "right", "content": [ ...blocks belonging to this exercise... ] } — when a figure sits to the right of an exercise, ATTACH "figureId" directly on that exercise block so our layout places them side by side! Keep exact casing (e.g. "EXERCICE 1").
-- { "type": "question", "prefix": "1.", "text": "..." } — keep exact printed prefix ("1.", "1)", "1°)", etc.) and inline math in $...$.
-- { "type": "subquestion", "prefix": "a)", "text": "..." }.
+- { "type": "exercise", "label": "Exercice 1 : (7 points)", "italic": true, "title": "Optional title", "figureId": "fig_1", "figureAlign": "right", "content": [ ...ALL paragraph, question, displayMath blocks belonging to this exercise... ] } — when a figure sits to the right of an exercise, ATTACH "figureId" AND "figureAlign": "right" directly on that exercise block so our layout places them side by side! Keep exact casing & italic flag (e.g. "EXERCICE 1" or "Exercice 1 : (7 points)").
+- { "type": "question", "prefix": "1°)", "text": "COMPLETE printed question sentence with inline $...$ math" } — CRITICAL: "text" MUST contain the FULL verbatim question text printed after the prefix (NEVER leave "text" empty, NEVER put the question text in "label"!). Keep exact printed prefix ("1.", "1)", "1°)", etc.).
+- { "type": "subquestion", "prefix": "a)", "text": "COMPLETE printed subquestion sentence with inline $...$ math" } — NEVER leave "text" empty!
 - { "type": "checkboxItem", "text": "..." } — NO bullets! Use for stacked checkbox options.
 - { "type": "choiceGrid", "cols": 2, "checkbox": true, "items": ["...", "..."] } — NO bullets! Use whenever checkbox answer choices sit side by side (e.g. 2 per row).
 - { "type": "displayMath", "latex": "...", "tag": "optional" } — standard LaTeX math (use \\begin{vmatrix}...\\end{vmatrix} for determinants, \\begin{pmatrix}...\\end{pmatrix} for matrices, \\begin{cases}...\\end{cases} for systems).
@@ -652,7 +653,12 @@ STRUCTURED BLOCK TYPES FOR "layout.blocks" (emit in exact top-to-bottom reading 
 - { "type": "callout", "label": "Remarque", "text": "..." }.
 - { "type": "footer", "rule": "none"|"single"|"double", "leftText": "...", "rightText": "..." } — bottom footer line.`;
 
-  const prompt = `Analyze page ${params.pageNumber} of ${params.totalPages} and return its faithful structured layout blocks inside the JSON schema. Preserve pageBorder, side-by-side header (with dashed box and rightLogo when present), exact bold/italic/underline on title & subtitle, plain "&" (never "\\&"), columns with rule divider, bullet-free checkboxItem and choiceGrid, exercise blocks with attached right-side figureId crops, dottedLines count, displayMath, tables, and footer with rule. Use VERY TIGHT bounding boxes for headerBanner and figures so zero stray prose words are included. Ignore fingers, shadows, desk background, and handwriting. Use [illisible] only for truly unreadable math.`;
+  const prompt = `Analyze page ${params.pageNumber} of ${params.totalPages} and return its COMPLETE, faithful structured layout blocks inside the JSON schema.
+CRITICAL CHECKS:
+1. EVERY "question" and "subquestion" MUST include its FULL verbatim printed sentence inside "text" (never emit just a prefix like "1°)" or "1)" with empty "text"!).
+2. EVERY diagram/figure appearing to the right of an exercise MUST have "align": "right" in "figures" AND its "figureId" + "figureAlign": "right" attached to the matching "exercise" block so they render side by side (never stacked at the bottom!).
+3. Preserve pageBorder, side-by-side header (with dashed box and rightLogo when present), exact bold/italic/underline on title, subtitle, and exercise labels, plain "&" (never "\\&"), columns with rule divider, bullet-free checkboxItem and choiceGrid, dottedLines count, displayMath, tables, and footer with rule.
+4. Use VERY TIGHT bounding boxes for headerBanner and figures so zero stray prose words are included. Ignore fingers, shadows, desk background, and handwriting. Use [illisible] only for truly unreadable math.`;
 
   const rawJson = await callGeminiStructuredJson({
     apiKey: params.apiKey,
@@ -727,6 +733,17 @@ STRUCTURED BLOCK TYPES FOR "layout.blocks" (emit in exact top-to-bottom reading 
       'The model returned no layout blocks for this photo. Please click Retry or choose another model in Settings.',
       502
     );
+  }
+
+  if (layout) {
+    const qStats = countEmptyQuestionBlocks(layout);
+    if (qStats.total >= 2 && qStats.empty > qStats.total / 2) {
+      throw new GeminiClientError(
+        'PARSE_ERROR',
+        `The model omitted text for ${qStats.empty} of ${qStats.total} questions. Please click Retry or switch to another Gemini model in Settings.`,
+        502
+      );
+    }
   }
 
   return {
