@@ -23,6 +23,8 @@ function serializeInlineToTex(text: string): string {
           return `\\emph{${serializeInlineToTex(seg.value)}}`;
         case 'underline':
           return `\\underline{${serializeInlineToTex(seg.value)}}`;
+        case 'code':
+          return `\\texttt{${escapeLatexText(seg.value)}}`;
         case 'illisible':
           return `\\textcolor{illisible}{\\texttt{${escapeLatexText(seg.value)}}}`;
         case 'text':
@@ -213,6 +215,8 @@ function renderBlockToTex(
       }
       return `\\begin{center}\n\\fbox{\\parbox{0.86\\linewidth}{\\centering\\vspace{0.7em}${titleLabel ? `\\textbf{${titleLabel}}\\\\[0.3em]` : ''}{\\small\\emph{${desc}}}\\vspace{0.7em}}}\n\\end{center}`;
     }
+    case 'codeBlock':
+      return `\\begin{verbatim}\n${block.code}\n\\end{verbatim}`;
     case 'callout':
       return `\\begin{quote}\n\\noindent\\textbf{${serializeInlineToTex(block.label)}.}~${serializeInlineToTex(block.content)}\n\\end{quote}`;
     case 'divider':

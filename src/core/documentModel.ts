@@ -134,7 +134,7 @@ export interface PageSource {
 export type DocumentAssets = Record<string, string>;
 
 export interface InlineSegment {
-  type: 'text' | 'math' | 'bold' | 'italic' | 'underline' | 'illisible';
+  type: 'text' | 'math' | 'bold' | 'italic' | 'underline' | 'code' | 'illisible';
   value: string;
 }
 
@@ -199,6 +199,7 @@ export type DocumentBlock =
       align?: 'center' | 'right';
     }
   | { id: string; type: 'list'; ordered: boolean; items: string[] }
+  | { id: string; type: 'codeBlock'; code: string; language?: string; boxed?: boolean }
   | { id: string; type: 'callout'; label: string; content: string }
   | { id: string; type: 'footerBlock'; left: string; right: string; rule?: FooterRuleStyle }
   | { id: string; type: 'pageBreak' }

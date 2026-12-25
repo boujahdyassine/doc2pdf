@@ -166,6 +166,19 @@ function buildInlineRuns(
       }
       continue;
     }
+    if (seg.type === 'code') {
+      children.push(
+        new TextRun({
+          text: seg.value,
+          font: 'Courier New',
+          size: Math.max(15, sizeHalfPt - 2),
+          color: colorHex,
+          bold: boldBase,
+          underline: underlineBase ? { type: UnderlineType.SINGLE } : undefined,
+        })
+      );
+      continue;
+    }
     if (seg.type === 'illisible') {
       children.push(
         new TextRun({
@@ -501,6 +514,62 @@ export async function generateDocxBlobBrowser(params: {
             })
           );
           break;
+
+        case 'codeBlock': {
+          const codeSize = Math.max(14, sizeHalfPt - 3);
+          const codeLines = block.code.split('\n');
+          const paras = codeLines.map((ln) => {
+            const expanded = ln.replace(/\t/g, '    ');
+            const leadMatch = expanded.match(/^ +/);
+            const preserved = leadMatch
+              ? '\u00A0'.repeat(leadMatch[0].length) + expanded.slice(leadMatch[0].length)
+              : expanded;
+            return new Paragraph({
+              spacing: { before: 0, after: 20, line: Math.round(codeSize * 14) },
+              children: [
+                new TextRun({
+                  text: preserved || ' ',
+                  font: 'Courier New',
+                  size: codeSize,
+                  color: '141414',
+                }),
+              ],
+            });
+          });
+          const thinBorder =
+            block.boxed !== false
+              ? { style: BorderStyle.SINGLE, size: 6, color: accentHex }
+              : NO_BORDER;
+          out.push(
+            new Table({
+              width: { size: 100, type: WidthType.PERCENTAGE },
+              borders: {
+                top: thinBorder,
+                bottom: thinBorder,
+                left: thinBorder,
+                right: thinBorder,
+                insideHorizontal: NO_BORDER,
+                insideVertical: NO_BORDER,
+              },
+              rows: [
+                new TableRow({
+                  cantSplit: true,
+                  children: [
+                    new TableCell({
+                      width: { size: 100, type: WidthType.PERCENTAGE },
+                      shading: block.boxed !== false ? { fill: 'F8F8F6' } : undefined,
+                      borders: { top: thinBorder, bottom: thinBorder, left: thinBorder, right: thinBorder },
+                      margins: { top: 65, bottom: 65, left: 95, right: 95 },
+                      children: paras.length > 0 ? paras : [new Paragraph('')],
+                    }),
+                  ],
+                }),
+              ],
+            })
+          );
+          out.push(new Paragraph({ spacing: { after: 60 } }));
+          break;
+        }
 
         case 'question': {
           const label = formatQuestionLabel(block.label, style, block.rawPrefix, applyStyleExample);

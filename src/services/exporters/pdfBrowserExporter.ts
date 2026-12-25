@@ -106,7 +106,7 @@ function latexToSvgElement(
 }
 
 interface InlineRun {
-  kind: 'text' | 'math' | 'illisible';
+  kind: 'text' | 'math' | 'code' | 'illisible';
   text: string;
   bold: boolean;
   italic: boolean;
@@ -126,6 +126,7 @@ function flattenInlineRuns(
     else if (s.type === 'italic') runs.push(...flattenInlineRuns(s.value, bold, true, underline));
     else if (s.type === 'underline') runs.push(...flattenInlineRuns(s.value, bold, italic, true));
     else if (s.type === 'math') runs.push({ kind: 'math', text: s.value, bold, italic, underline });
+    else if (s.type === 'code') runs.push({ kind: 'code', text: s.value, bold, italic, underline });
     else if (s.type === 'illisible') runs.push({ kind: 'illisible', text: s.value, bold, italic, underline });
     else if (s.value) runs.push({ kind: 'text', text: s.value, bold, italic, underline });
   }
@@ -138,7 +139,7 @@ function setDocFont(doc: jsPDF, family: 'times' | 'helvetica', bold: boolean, it
 }
 
 interface FlowAtom {
-  kind: 'space' | 'word' | 'math' | 'illisible';
+  kind: 'space' | 'word' | 'math' | 'code' | 'illisible';
   text: string;
   widthMm: number;
   heightMm: number;
@@ -185,6 +186,39 @@ function tokenizeRuns(
           underline: run.underline,
         });
       }
+      continue;
+    }
+
+    if (run.kind === 'code') {
+      const codeFontPt = fontSizePt * 0.88;
+      doc.setFont('courier', run.bold ? 'bold' : 'normal');
+      doc.setFontSize(codeFontPt);
+      const parts = run.text.split(/([ \t]+)/);
+      for (const part of parts) {
+        if (!part) continue;
+        if (/^[ \t]+$/.test(part)) {
+          atoms.push({
+            kind: 'space',
+            text: part.replace(/\t/g, '    '),
+            widthMm: doc.getTextWidth(part.replace(/\t/g, '    ')),
+            heightMm: baseLineMm,
+            bold: run.bold,
+            italic: false,
+            underline: run.underline,
+          });
+        } else {
+          atoms.push({
+            kind: 'code',
+            text: part,
+            widthMm: doc.getTextWidth(part),
+            heightMm: baseLineMm,
+            bold: run.bold,
+            italic: false,
+            underline: run.underline,
+          });
+        }
+      }
+      doc.setFontSize(fontSizePt);
       continue;
     }
 
@@ -313,6 +347,16 @@ async function renderWrappedRuns(
           doc.setFontSize(opts.fontSizePt);
           doc.setTextColor(...opts.rgb);
           doc.text(atom.text, drawX, baselineY);
+        }
+      } else if (atom.kind === 'code') {
+        doc.setFont('courier', atom.bold ? 'bold' : 'normal');
+        doc.setFontSize(opts.fontSizePt * 0.88);
+        doc.setTextColor(...opts.rgb);
+        doc.text(atom.text, drawX, baselineY);
+        if (atom.underline) {
+          doc.setDrawColor(...opts.rgb);
+          doc.setLineWidth(0.2);
+          doc.line(drawX, baselineY + 0.55, drawX + atom.widthMm, baselineY + 0.55);
         }
       } else if (atom.kind === 'illisible') {
         doc.setFont('courier', 'normal');
@@ -760,6 +804,51 @@ async function renderBlock(
         rgb,
       });
       return ny + 0.7;
+    }
+
+    case 'codeBlock': {
+      const codeFontPt = Math.max(6.4, fontSizePt * 0.79);
+      const padX = 2.4;
+      const padY = 1.8;
+      const codeLineMm = codeFontPt * PT_TO_MM * 1.35;
+      const innerW = Math.max(12, width - padX * 2);
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(codeFontPt);
+
+      const wrappedLines: string[] = [];
+      for (const rawLine of block.code.split('\n')) {
+        const safeLine = rawLine.replace(/\t/g, '    ').replace(/→/g, '->').replace(/←/g, '<-');
+        if (safeLine.trim() === '') {
+          wrappedLines.push('');
+          continue;
+        }
+        const leadSpaces = (safeLine.match(/^ */) || [''])[0];
+        const rest = safeLine.slice(leadSpaces.length);
+        const leadW = doc.getTextWidth(leadSpaces);
+        const availW = Math.max(8, innerW - leadW);
+        const split = doc.splitTextToSize(rest, availW) as string[];
+        split.forEach((ln, idx) => {
+          wrappedLines.push(idx === 0 ? leadSpaces + ln : leadSpaces + '  ' + ln);
+        });
+      }
+
+      const boxH = Math.max(6, wrappedLines.length * codeLineMm + padY * 2);
+      const topY = y + 1.0;
+      if (block.boxed !== false) {
+        doc.setFillColor(248, 248, 246);
+        doc.setDrawColor(...rgb);
+        doc.setLineWidth(0.24);
+        doc.rect(x, topY, width, boxH, 'FD');
+      }
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(codeFontPt);
+      doc.setTextColor(...rgb);
+      wrappedLines.forEach((ln, idx) => {
+        if (ln.length > 0) {
+          doc.text(ln, x + padX, topY + padY + idx * codeLineMm + codeFontPt * PT_TO_MM * 0.85);
+        }
+      });
+      return topY + boxH + 1.3;
     }
 
     case 'displayMath': {

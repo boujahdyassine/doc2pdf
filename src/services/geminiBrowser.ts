@@ -625,7 +625,7 @@ export async function transcribePageImageBrowser(params: {
             type: 'array',
             items: { type: 'integer' },
             description:
-              'Tight bounding box [ymin, xmin, ymax, xmax] in 0..1000 covering ONLY the university logo emblem and its companion Arabic/Tifinagh/French name text. Exclude dashed boxes and page borders.',
+              'Bounding box [ymin, xmin, ymax, xmax] in 0..1000 covering the ENTIRE university logo emblem AND ALL companion Arabic/Tifinagh/French text lines above and below it, leaving a tiny clean margin at the top so no characters are clipped. Exclude dashed info boxes and page borders.',
           },
         },
         required: ['box_2d'],
@@ -692,7 +692,7 @@ STRICT RULES:
 
 TIGHT CROPPING ("headerBanner" and "figures"):
 - Coordinates are normalized [ymin, xmin, ymax, xmax] in 0..1000 (0,0 top-left; 1000,1000 bottom-right).
-- "headerBanner": If the page has a printed university logo/emblem/seal (with optional companion Arabic/Tifinagh/French faculty name), return its TIGHT box covering ONLY the emblem and companion university name (never include dashed info boxes or page borders).
+- "headerBanner": If the page has a printed university logo/emblem/seal (with optional companion Arabic/Tifinagh/French faculty name), cover the ENTIRE emblem and EVERY line of its companion name (leave a small top/bottom margin so top Arabic/Tifinagh strokes are never sliced off; never include dashed info boxes or page borders).
 - "figures": For EVERY printed diagram, vector figure, coordinate axes, curve, plot, histogram, circuit, or geometric drawing, return:
   - "id": "fig_1", "fig_2", "fig_3", ...
   - "box_2d": VERY TIGHT box around ONLY the drawing, axis labels, vector names, arrows, and its printed "Figure N" label if directly beneath. Zero stray prose words!
@@ -710,19 +710,36 @@ SUPPORTED FOLIOMATH LATEX COMMANDS (use in exact top-to-bottom reading order):
   \\subtitle{\\underline{\\textbf{\\textit{Magnétostatique & électrostatique}}}}
 - Student fill-in lines (side by side with " | ", rows with " \\\\ "):
   \\meta{Nom : ................ | Prénom : ................ \\\\ CNE : ................ | N° d'examen : ................}
-- Multi-column body (set [rule] if there is a vertical divider line):
+- Multi-column body (set [rule] ONLY when a vertical divider line is printed between columns):
   \\begin{columns}[rule]{2}
-  ...left column questions...
+  ...left column...
   \\columnbreak
-  ...right column questions...
+  ...right column...
   \\end{columns}
-- Checkbox answer choices WITHOUT bullets:
+- Checkbox answer choices WITHOUT bullets (NEVER use \\begin{tabular} with \\hline or | for borderless QCM choices!):
   Stacked: \\checkbox option text
-  Side-by-side grid (2 columns):
-  \\begin{choices}[2]
-  \\item \\square $0$
-  \\item \\square $6$
+  Side-by-side grid (use [2], [3], or [4] to match the printed row count!):
+  \\begin{choices}[4]
+  \\item \\square $\\Theta(1)$
+  \\item \\square $\\Theta(\\log n)$
+  \\item \\square $\\Theta(n)$
+  \\item \\square $\\Theta(n\\log n)$
   \\end{choices}
+- Code blocks / program listings / terminal output (Python, C, Java, pseudocode):
+  ALWAYS use \\begin{code} ... \\end{code} with real newlines and 4-space indentation! NEVER fake code blocks using \\begin{tabular}, \\texttt, or \\quad.
+  Use \\texttt{identifier} ONLY for short inline code names inside prose (e.g. \\texttt{panier}, \\texttt{compute_sum(n)}).
+  Example code box on the LEFT + dotted answer lines on the RIGHT (NO [rule]!):
+  \\begin{columns}{2}
+  \\begin{code}
+  def compute_sum(n: int) -> int:
+      total = 0
+      for i in range(1, n + 1):
+          total += i
+      return total
+  \\end{code}
+  \\columnbreak
+  \\dottedlines{6}
+  \\end{columns}
 - Exercise heading (preserve exact casing, points, and italic):
   \\exercice{\\textit{Exercice 1 : (7 points)}}
   or with subtitle: \\exercice{EXERCICE 1 :}{Cocher la bonne réponse (une seule est vraie).}
@@ -734,18 +751,20 @@ SUPPORTED FOLIOMATH LATEX COMMANDS (use in exact top-to-bottom reading order):
 - Numbered questions & subquestions: keep exact printed prefix (1.), 1), 1°), a), b)) followed IMMEDIATELY on the same line by the COMPLETE printed sentence!
 - Display math: $$ ... $$ (use \\begin{vmatrix}...\\end{vmatrix} for determinants, \\begin{pmatrix}...\\end{pmatrix} for matrices, \\begin{cases}...\\end{cases} for systems). Keep inline slash like \\Phi(\\vec{E}/S) = a^4 as written.
 - Inline math: $ ... $
-- Tables: \\begin{tabular}{...} ... \\end{tabular} with \\hline where printed.
+- Data tables (ONLY for actual tables with visible grid/borders, NEVER for QCM choices or code blocks): \\begin{tabular}{...} ... \\end{tabular} with \\hline where printed.
 - Horizontal divider line: \\hrule
 - Full-width blank dotted answer lines: \\dottedlines{4}
 - Footer at bottom: \\footer[double]{A.U : 2023-2024}{Page 1} (use [single] for one line, omit bracket for no line).`;
 
   const prompt = `Transcribe page ${params.pageNumber} of ${params.totalPages} faithfully into the JSON fields ("latex", "headerBanner", "figures", "detectedTitle", "warnings").
 Verify before finishing:
-- Put EVERY command, \\pageborder, \\header, \\title, \\subtitle, \\begin{figure}...\\end{figure}, \\exercice, question (1°), 2°), 1), 2), 3)), display equation $$...$$, and \\footer on its OWN line separated by real newlines (\\n) — NEVER join the whole page onto one line!
+- Put EVERY command, \\pageborder, \\header, \\title, \\subtitle, \\begin{figure}...\\end{figure}, \\begin{code}...\\end{code}, \\exercice, question (1°), 2°), 1), 2), 3)), display equation $$...$$, and \\footer on its OWN line separated by real newlines (\\n) — NEVER join the whole page onto one line!
 - Every exercise, every question (1°), 2°), 1), 2), 3), etc.), every subquestion, and every formula has its FULL verbatim printed text in "latex".
+- Use \\begin{choices}[4] (or [2]/[3]) for borderless QCM answer options — NEVER \\begin{tabular} with borders.
+- Use \\begin{code}...\\end{code} with real newlines and spaces for code blocks (and \\begin{columns}{2} without [rule] when dotted answer lines sit beside the code) — NEVER \\begin{tabular}/\\texttt/\\quad for code blocks. Use \\texttt{...} only for short inline identifiers.
 - Use $1^{\\text{ère}}$ (not \\textsuperscript) and separate header lines with \\\\ (not single \\).
-- Keep \\pageborder, dashed \\header[box=dashed]{...}{\\logo{header}}, exact bold/italic/underline on title/subtitle/exercises, plain "&" outside math, side-by-side \\begin{figure}[fig_N,right]{}\\end{figure} placed right before its matching \\exercice{...}, columns with [rule], bullet-free choices, \\dottedlines{N}, and \\footer with [single]/[double] rule when present.
-- Use very tight bounding boxes for headerBanner and figures. Ignore fingers, shadows, background, and handwriting.`;
+- Keep \\pageborder, dashed \\header[box=dashed]{...}{\\logo{header}}, exact bold/italic/underline on title/subtitle/exercises, plain "&" outside math, side-by-side \\begin{figure}[fig_N,right]{}\\end{figure} placed right before its matching \\exercice{...}, columns with [rule] only when a printed vertical line exists, bullet-free choices, \\dottedlines{N}, and \\footer with [single]/[double] rule when present.
+- Include the ENTIRE university logo & top Arabic/Tifinagh line inside headerBanner.box_2d without clipping. Keep figure bounding boxes tight. Ignore fingers, shadows, background, and handwriting.`;
 
   const rawJson = await callGeminiStructuredJson({
     apiKey: params.apiKey,

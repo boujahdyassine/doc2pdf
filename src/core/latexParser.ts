@@ -134,6 +134,57 @@ export function parseInlineSegments(input: string): InlineSegment[] {
         i += dotMatch[0].length;
         continue;
       }
+      // \qquad / \quad spacing macros in prose
+      const qquadMatch = input.slice(i).match(/^\\qquad(?![a-zA-Z]) ?/);
+      if (qquadMatch) {
+        buffer += '\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0\u00A0';
+        i += qquadMatch[0].length;
+        continue;
+      }
+      const quadMatch = input.slice(i).match(/^\\quad(?![a-zA-Z]) ?/);
+      if (quadMatch) {
+        buffer += '\u00A0\u00A0\u00A0\u00A0';
+        i += quadMatch[0].length;
+        continue;
+      }
+      // \textrightarrow / \textleftarrow / \rightarrow in prose outside math
+      const rarrowMatch = input.slice(i).match(/^\\(?:text)?rightarrow(?![a-zA-Z])/);
+      if (rarrowMatch) {
+        buffer += '→';
+        i += rarrowMatch[0].length;
+        continue;
+      }
+      const larrowMatch = input.slice(i).match(/^\\(?:text)?leftarrow(?![a-zA-Z])/);
+      if (larrowMatch) {
+        buffer += '←';
+        i += larrowMatch[0].length;
+        continue;
+      }
+      // \texttt{...} / \verb inline code
+      const ttCmd = input.slice(i).match(/^\\texttt\{/);
+      if (ttCmd) {
+        const openIdx = i + ttCmd[0].length - 1;
+        const closeIdx = findMatchingBrace(input, openIdx);
+        if (closeIdx !== -1) {
+          flushText();
+          const inner = input
+            .slice(openIdx + 1, closeIdx)
+            .replace(/\\qquad(?![a-zA-Z]) ?/g, '        ')
+            .replace(/\\quad(?![a-zA-Z]) ?/g, '    ')
+            .replace(/\\(?:text)?rightarrow(?![a-zA-Z])/g, '→')
+            .replace(/\\(?:text)?leftarrow(?![a-zA-Z])/g, '←')
+            .replace(/\\&/g, '&')
+            .replace(/\\%/g, '%')
+            .replace(/\\_/g, '_')
+            .replace(/\\#/g, '#')
+            .replace(/\\\$/g, '$')
+            .replace(/\\\{/g, '{')
+            .replace(/\\\}/g, '}');
+          segments.push({ type: 'code', value: inner });
+          i = closeIdx + 1;
+          continue;
+        }
+      }
       // \text{...} or \textrm{...} in prose
       const txtCmd = input.slice(i).match(/^\\text(?:rm)?\{/);
       if (txtCmd) {
@@ -172,6 +223,17 @@ export function parseInlineSegments(input: string): InlineSegment[] {
           i = closeIdx + 1;
           continue;
         }
+      }
+    }
+
+    // Inline backtick code: `...`
+    if (input[i] === '`') {
+      const end = input.indexOf('`', i + 1);
+      if (end !== -1 && end > i + 1) {
+        flushText();
+        segments.push({ type: 'code', value: input.slice(i + 1, end) });
+        i = end + 1;
+        continue;
       }
     }
 
@@ -1013,6 +1075,86 @@ function parseLinesIntoBlocks(source: string): DocumentBlock[] {
       continue;
     }
 
+    // Fenced code block: ```lang ... ```
+    if (line.startsWith('```')) {
+      flushParagraph();
+      const lang = line.slice(3).trim() || undefined;
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length) {
+        if (lines[i].trim().startsWith('```')) {
+          i += 1;
+          break;
+        }
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      blocks.push({
+        id: nextId('code'),
+        type: 'codeBlock',
+        code: codeLines.join('\n'),
+        language: lang,
+        boxed: true,
+      });
+      continue;
+    }
+
+    // Code block environment: \begin{code|verbatim|lstlisting|minted}[nobox|boxed]{lang?} ... \end{...}
+    const codeEnvStart = line.match(/^\\begin\{(code|verbatim|lstlisting|minted)\}(?:\[([^\]]*)\])?(?:\{([^}]*)\})?/i);
+    if (codeEnvStart) {
+      flushParagraph();
+      const envName = codeEnvStart[1];
+      const optRaw = (codeEnvStart[2] || '').toLowerCase();
+      const language = codeEnvStart[3]?.trim() || undefined;
+      const boxed = !optRaw.includes('nobox') && !optRaw.includes('plain');
+      const endToken = `\\end{${envName}}`;
+      const codeLines: string[] = [];
+      const sameLineRest = rawLine.slice(rawLine.indexOf(codeEnvStart[0]) + codeEnvStart[0].length);
+      if (sameLineRest.includes(endToken)) {
+        const inner = sameLineRest.slice(0, sameLineRest.indexOf(endToken));
+        if (inner.length > 0) codeLines.push(inner.replace(/^\s/, ''));
+        i += 1;
+      } else {
+        if (sameLineRest.trim().length > 0) {
+          codeLines.push(sameLineRest);
+        }
+        i += 1;
+        while (i < lines.length) {
+          const curRaw = lines[i];
+          const endIdx = curRaw.indexOf(endToken);
+          if (endIdx !== -1) {
+            const before = curRaw.slice(0, endIdx);
+            if (before.trim().length > 0) {
+              codeLines.push(before.replace(/\s+$/, ''));
+            }
+            i += 1;
+            break;
+          }
+          codeLines.push(curRaw);
+          i += 1;
+        }
+      }
+      // Trim leading/trailing completely empty lines while keeping inner indentation intact
+      while (codeLines.length > 0 && codeLines[0].trim() === '') codeLines.shift();
+      while (codeLines.length > 0 && codeLines[codeLines.length - 1].trim() === '') codeLines.pop();
+      // Dedent common leading spaces if every non-empty line shares them
+      const nonEmptyIndents = codeLines
+        .filter((l) => l.trim().length > 0)
+        .map((l) => (l.match(/^[ \t]*/) || [''])[0].length);
+      const minIndent = nonEmptyIndents.length > 0 ? Math.min(...nonEmptyIndents) : 0;
+      const cleanCode = codeLines
+        .map((l) => (minIndent > 0 ? l.slice(Math.min(minIndent, l.length)) : l))
+        .join('\n');
+      blocks.push({
+        id: nextId('code'),
+        type: 'codeBlock',
+        code: cleanCode,
+        language,
+        boxed,
+      });
+      continue;
+    }
+
     // LaTeX tabular environment
     if (/^\\begin\{tabular\*?\}/.test(line)) {
       flushParagraph();
@@ -1051,7 +1193,48 @@ function parseLinesIntoBlocks(source: string): DocumentBlock[] {
       const body = fullTabular.slice(bodyStart, bodyEnd);
       const parsedTable = parseLatexTabular(colSpec, body);
       if (parsedTable) {
-        blocks.push(parsedTable);
+        // Automatically upgrade single-column tables made purely of \texttt{...} lines
+        // into crisp monospace code blocks (fixes older CS/Python exam conversions seamlessly)
+        const isSingleColCodeTable =
+          parsedTable.alignments.length === 1 &&
+          parsedTable.rows.length > 0 &&
+          parsedTable.rows.every((r) => {
+            const cell = (r[0] || '').trim();
+            if (!cell) return true;
+            return /^\\texttt\{[\s\S]*\}$/.test(cell) && findMatchingBrace(cell, cell.indexOf('{')) === cell.length - 1;
+          }) &&
+          parsedTable.rows.some((r) => (r[0] || '').trim().length > 0);
+        if (isSingleColCodeTable) {
+          const codeLines = parsedTable.rows.map((r) => {
+            const cell = (r[0] || '').trim();
+            if (!cell) return '';
+            const openIdx = cell.indexOf('{');
+            const closeIdx = findMatchingBrace(cell, openIdx);
+            const inner = closeIdx !== -1 ? cell.slice(openIdx + 1, closeIdx) : cell;
+            return inner
+              .replace(/\\qquad(?![a-zA-Z]) ?/g, '        ')
+              .replace(/\\quad(?![a-zA-Z]) ?/g, '    ')
+              .replace(/\\(?:text)?rightarrow(?![a-zA-Z])/g, '→')
+              .replace(/\\(?:text)?leftarrow(?![a-zA-Z])/g, '←')
+              .replace(/\\&/g, '&')
+              .replace(/\\%/g, '%')
+              .replace(/\\_/g, '_')
+              .replace(/\\#/g, '#')
+              .replace(/\\\$/g, '$')
+              .replace(/\\\{/g, '{')
+              .replace(/\\\}/g, '}');
+          });
+          const hasBox =
+            parsedTable.verticalBorders.some(Boolean) || parsedTable.horizontalBorders.some(Boolean);
+          blocks.push({
+            id: nextId('code'),
+            type: 'codeBlock',
+            code: codeLines.join('\n'),
+            boxed: hasBox,
+          });
+        } else {
+          blocks.push(parsedTable);
+        }
       }
       continue;
     }
@@ -1459,13 +1642,15 @@ export function normalizeLatexSource(raw: string): string {
     { cmd: '\\columnbreak', braces: 0, bracket: false, blankAfter: true },
   ];
 
-  const envRe = /^\\(begin|end)\{(figure\*?|graph|diagram|columns|choices|tabular|itemize|enumerate|remarque|callout)\}/i;
+  const envRe = /^\\(begin|end)\{(figure\*?|graph|diagram|columns|choices|tabular|itemize|enumerate|remarque|callout|code|verbatim|lstlisting|minted)\}/i;
+  const codeEnvStartRe = /^\\begin\{(code|verbatim|lstlisting|minted)\}(?:\[[^\]]*\])?(?:\{[^}]*\})?/i;
 
   const out: string[] = [];
   let i = 0;
   let braceDepth = 0;
   let inDisplayMath = false;
   let inInlineMath = false;
+  let activeVerbatimEnd: string | null = null;
 
   const emitLineBreak = (double = false) => {
     while (out.length > 0 && (out[out.length - 1] === ' ' || out[out.length - 1] === '\t')) {
@@ -1492,6 +1677,37 @@ export function normalizeLatexSource(raw: string): string {
 
   while (i < src.length) {
     const ch = src[i];
+
+    // Inside verbatim / code block environment or fenced ``` block, emit 100% untouched
+    if (activeVerbatimEnd) {
+      if (src.startsWith(activeVerbatimEnd, i)) {
+        if (activeVerbatimEnd === '```') {
+          emitLineBreak(false);
+        } else if (out.length > 0 && out[out.length - 1] !== '\n' && out[out.length - 1] !== '\n\n') {
+          out.push('\n');
+        }
+        out.push(activeVerbatimEnd);
+        i += activeVerbatimEnd.length;
+        activeVerbatimEnd = null;
+        emitLineBreak(true);
+        skipSpaces();
+        continue;
+      }
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+
+    // Detect fenced ``` code block opening at top level
+    if (braceDepth === 0 && src.startsWith('```', i)) {
+      emitLineBreak(true);
+      const nlIdx = src.indexOf('\n', i + 3);
+      const endHeader = nlIdx !== -1 ? nlIdx : src.length;
+      out.push(src.slice(i, endHeader));
+      i = endHeader;
+      activeVerbatimEnd = '```';
+      continue;
+    }
 
     // Inside display math $$...$$, emit verbatim until closing $$
     if (inDisplayMath) {
@@ -1575,6 +1791,15 @@ export function normalizeLatexSource(raw: string): string {
 
     // At top level (outside {...} braces), detect block-level commands and environments
     if (braceDepth === 0 && ch === '\\') {
+      const codeMatch = src.slice(i).match(codeEnvStartRe);
+      if (codeMatch) {
+        emitLineBreak(true);
+        out.push(codeMatch[0]);
+        i += codeMatch[0].length;
+        activeVerbatimEnd = `\\end{${codeMatch[1]}}`;
+        continue;
+      }
+
       const envMatch = src.slice(i).match(envRe);
       if (envMatch) {
         const isBegin = envMatch[1].toLowerCase() === 'begin';

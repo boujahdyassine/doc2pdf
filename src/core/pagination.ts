@@ -91,6 +91,10 @@ export function estimateBlockHeightMm(
     }
     case 'paragraph':
       return estimateWrappedLines(block.content) * lineMm + 1.6;
+    case 'codeBlock': {
+      const lines = Math.max(1, block.code.split('\n').length);
+      return lines * lineMm * 0.85 + 6;
+    }
     case 'callout':
       return (estimateWrappedLines(block.content) + 1) * lineMm + 5.5;
     case 'list':

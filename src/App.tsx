@@ -551,7 +551,7 @@ export default function App() {
           const logoCrop = await cropAndEnhanceRegion(
             prepared.dataUrl,
             result.headerBanner.box_2d,
-            { padPct: DEFAULT_CROP_PAD_PCT, maxEdge: 1200, enhance: true }
+            { padPct: 0.014, maxEdge: 1200, enhance: true }
           );
           if (logoCrop) {
             logoAssetId = `${page.id}_logo`;

@@ -130,6 +130,15 @@ function InlineRichText({ text }: { text: string }) {
                 <InlineRichText text={seg.value} />
               </span>
             );
+          case 'code':
+            return (
+              <code
+                key={idx}
+                className="font-mono text-[0.86em] bg-stone-100/80 px-0.5 whitespace-pre-wrap [font-variant-ligatures:none]"
+              >
+                {seg.value}
+              </code>
+            );
           case 'illisible':
             return (
               <span key={idx} className="illisible-mark">
@@ -668,6 +677,23 @@ function renderSingleBlock(
           <InlineRichText text={block.content} />
         </p>
       );
+
+    case 'codeBlock': {
+      const boxed = block.boxed !== false;
+      return (
+        <pre
+          key={key}
+          style={boxed ? { borderColor: accent } : undefined}
+          className={`a4-block my-1.5 overflow-x-hidden whitespace-pre-wrap break-words font-mono text-[0.74em] leading-[1.32] [font-variant-ligatures:none] ${
+            boxed
+              ? 'border-[0.85px] bg-stone-50/70 px-2.5 py-1.5'
+              : 'px-1 py-1'
+          }`}
+        >
+          {block.code}
+        </pre>
+      );
+    }
 
     case 'displayMath': {
       const tagged = block.tag ? `${block.latex} \\tag{${block.tag}}` : block.latex;

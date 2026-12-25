@@ -672,3 +672,67 @@ test('single-line gemini-helium LaTeX output normalizes into crisp structured bl
   assert.equal(pages.length, 1);
 });
 
+test('inline \\texttt, \\quad, codeBlock, legacy single-col code tables, and side-by-side code+dottedlines parse cleanly', () => {
+  const inlineSegs = parseInlineSegments(
+    'Liste \\texttt{panier} et \\texttt{\\quad total = 0} puis \\quad fin.'
+  );
+  assert.ok(inlineSegs.some((s) => s.type === 'code' && s.value === 'panier'));
+  assert.ok(inlineSegs.some((s) => s.type === 'code' && s.value === '    total = 0'));
+  assert.ok(!inlineSegs.some((s) => s.value.includes('\\texttt') || s.value.includes('\\quad')));
+
+  const pythonExam = `\\begin{choices}[4]
+\\item \\square $\\Theta(1)$
+\\item \\square $\\Theta(\\log n)$
+\\item \\square $\\Theta(n)$
+\\item \\square $\\Theta(n\\log n)$
+\\end{choices}
+
+\\begin{columns}{2}
+\\begin{code}
+def compute_sum(n: int) -> int:
+    total = 0
+    for i in range(1, n + 1):
+        total += i
+    return total
+\\end{code}
+\\columnbreak
+\\dottedlines{6}
+\\end{columns}
+
+\\begin{tabular}{|l|}
+\\hline
+\\texttt{\\# Etat initial} \\\\
+\\texttt{\\quad total = 0} \\\\
+\\hline
+\\end{tabular}
+\\footer{2024/2025}{4/4}`;
+
+  const blocks = parseDocumentSource(pythonExam);
+  const grid = blocks.find((b) => b.type === 'choiceGrid');
+  assert.ok(grid && grid.type === 'choiceGrid' && grid.cols === 4 && grid.checkbox === true);
+
+  const cols = blocks.find((b) => b.type === 'columns');
+  assert.ok(cols && cols.type === 'columns' && cols.rule === false);
+  if (cols && cols.type === 'columns') {
+    const codeBlk = cols.columns[0].find((b) => b.type === 'codeBlock');
+    assert.ok(codeBlk && codeBlk.type === 'codeBlock');
+    if (codeBlk && codeBlk.type === 'codeBlock') {
+      assert.ok(codeBlk.code.includes('    total = 0'), 'Python indentation must survive normalization');
+      assert.ok(codeBlk.code.includes('        total += i'), 'Nested indentation must survive normalization');
+    }
+    assert.ok(cols.columns[1].some((b) => b.type === 'dottedLines' && b.count === 6));
+  }
+
+  const upgradedLegacy = blocks.find((b) => b.type === 'codeBlock');
+  assert.ok(upgradedLegacy && upgradedLegacy.type === 'codeBlock');
+  if (upgradedLegacy && upgradedLegacy.type === 'codeBlock') {
+    assert.ok(upgradedLegacy.code.includes('# Etat initial'));
+    assert.ok(upgradedLegacy.code.includes('    total = 0'));
+    assert.equal(upgradedLegacy.boxed, true);
+  }
+
+  const tex = exportToLatex(pythonExam, DEFAULT_STYLE_PROFILE, 'Algo', false);
+  assert.ok(tex.includes('\\begin{verbatim}'));
+  assert.ok(tex.includes('def compute_sum(n: int) -> int:'));
+  assert.equal(paginateBlocks(blocks, DEFAULT_STYLE_PROFILE, true).length, 1);
+});
