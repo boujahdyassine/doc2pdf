@@ -11,7 +11,6 @@ import {
 } from './geminiBrowser';
 import { generateDocxBlobBrowser } from './exporters/docxBrowserExporter';
 import { generatePdfBlobBrowser } from './exporters/pdfBrowserExporter';
-import { printTypstPdf } from './typstEngine';
 
 export { GeminiClientError as ApiError };
 
@@ -81,24 +80,6 @@ export async function convertPhotoPage(params: {
   figures?: DetectedFigureRegion[];
 }> {
   return transcribePageImageBrowser(params);
-}
-
-export async function printDocumentViaTypst(params: {
-  source: string;
-  style: StyleProfile;
-  assets?: DocumentAssets;
-  applyStyleExample?: boolean;
-  autoFitOnePage?: boolean;
-  embedCrops?: boolean;
-}): Promise<void> {
-  const activeAssets = params.embedCrops === false ? undefined : params.assets;
-  await printTypstPdf({
-    source: params.source,
-    style: params.style,
-    assets: activeAssets,
-    applyStyleExample: params.applyStyleExample,
-    autoFitOnePage: params.autoFitOnePage,
-  });
 }
 
 export async function downloadDocumentFile(params: {

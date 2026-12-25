@@ -50,11 +50,8 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
-.typst-svg-sheet svg {
-  width: 100%;
-  height: auto;
-  display: block;
-  background: #ffffff;
+.a4-paper .katex-display {
+  margin: 0.35em 0 !important;
 }
 
 .a4-block {
@@ -104,20 +101,26 @@
     gap: 0 !important;
   }
 
+  .a4-sheet-wrapper {
+    width: 210mm !important;
+    height: 297mm !important;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .a4-sheet-wrapper:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
   .a4-paper {
     box-shadow: none !important;
     border: none !important;
     margin: 0 !important;
     width: 210mm !important;
+    height: 297mm !important;
     min-height: 297mm !important;
-    page-break-after: always;
-    break-after: page;
     transform: none !important;
-  }
-
-  .a4-paper:last-child {
-    page-break-after: auto;
-    break-after: auto;
   }
 }
 

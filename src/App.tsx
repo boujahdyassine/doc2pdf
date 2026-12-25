@@ -23,11 +23,7 @@ import {
 } from './core/structuredLayout';
 import { DEMO_DOCUMENT_SOURCE, DEMO_DOCUMENT_TITLE, DEMO_WARNINGS } from './core/demoData';
 import { documentRepo, settingsRepo } from './services/storage';
-import {
-  convertPhotoPage,
-  fetchAccessibleModels,
-  printDocumentViaTypst,
-} from './services/api';
+import { convertPhotoPage, fetchAccessibleModels } from './services/api';
 import {
   isSupportedImageFile,
   prepareImageForConversion,
@@ -929,18 +925,7 @@ export default function App() {
         onDownloadError={(msg) => setGlobalError(msg)}
         onPrint={() => {
           setGlobalError('');
-          void printDocumentViaTypst({
-            source: combinedSource,
-            style: activeStyle,
-            assets,
-            applyStyleExample: settings.applyStyleExample,
-            autoFitOnePage: settings.autoFitOnePage,
-            embedCrops: settings.exportEmbedCrops,
-          }).catch((err) => {
-            setGlobalError(
-              err instanceof Error ? err.message : 'Failed to prepare Typst PDF for printing.'
-            );
-          });
+          window.print();
         }}
       />
 

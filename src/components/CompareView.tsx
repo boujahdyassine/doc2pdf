@@ -106,7 +106,7 @@ export function CompareView({
     activeSheetElRef.current = el;
   }, []);
 
-  // Clone the crisp live Typst SVG A4 sheet inside the preview magnifier lens so vector math stays sharp at 4.5x!
+  // Clone the crisp live KaTeX/HTML A4 sheet inside the preview magnifier lens so text and math stay sharp at 4.5x
   useEffect(() => {
     if (!magEnabled || !lens || !previewCloneRef.current) return;
     const srcSheet = activeSheetElRef.current;
@@ -119,6 +119,7 @@ export function CompareView({
       cloned.style.position = 'static';
       cloned.style.margin = '0';
       cloned.style.width = '794px';
+      cloned.style.height = '1123px';
       cloned.style.minHeight = '1123px';
       cloned.style.boxShadow = 'none';
       cloned.style.pointerEvents = 'none';

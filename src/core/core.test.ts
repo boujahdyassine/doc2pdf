@@ -473,18 +473,7 @@ Original page 2`;
   assert.ok(!synced[1].hasManualEdits);
 });
 
-test('generateTypstDocument renders Algebra 2 and Physics exam blocks without raw \\& or bulleted checkboxes', async () => {
-  const { generateTypstDocument, latexMathToTypst } = await import('./typstGenerator');
-  const tinyPng =
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-
-  const detTypst = latexMathToTypst('\\begin{vmatrix} 2 & -1 \\\\ 3 & 4 \\end{vmatrix}');
-  assert.ok(detTypst.includes('mat('));
-  assert.ok(detTypst.includes('delim: "|"'));
-
-  const transTypst = latexMathToTypst('\\det({^t}(A)) = \\det(A^{-1})');
-  assert.ok(!transTypst.includes('#none^t'), 'Transpose should avoid #none^t syntax error');
-
+test('Algebra 2 and Physics exam blocks parse, paginate one-page each, and export cleanly to LaTeX', () => {
   const physicsSrc = `\\pageborder
 \\header[box=dashed]{Matière : Magnétostatique \\& Électrostatique \\\\ Prof : A. Hamine}{\\logo{p1_logo}}
 \\title{\\underline{\\textbf{Examen}}}
@@ -511,22 +500,19 @@ $$\\begin{vmatrix} 2 & -1 \\\\ 3 & 4 \\end{vmatrix} = \\ldots$$
 \\dottedlines{4}`;
 
   const combined = `% --- Page 1: algebra.jpg ---\n${algebraSrc}\n\\newpage\n\n% --- Page 2: physics.jpg ---\n${physicsSrc}`;
-  const out = generateTypstDocument({
-    source: combined,
-    style: DEFAULT_STYLE_PROFILE,
-    assets: { p1_logo: tinyPng, p1_fig_1: tinyPng },
-    applyStyleExample: false,
-    autoFitOnePage: true,
-  });
+  const blocks = parseDocumentSource(combined);
+  const pages = paginateBlocks(blocks, DEFAULT_STYLE_PROFILE, true);
 
-  assert.equal(out.pageCount, 2);
-  assert.ok(out.typstSource.includes('fit-a4-page'));
-  assert.ok(out.typstSource.includes('#pagebreak()'));
-  assert.ok(out.typstSource.includes('Magnétostatique & Électrostatique'));
-  assert.ok(!out.typstSource.includes('\\&'), 'Generated Typst must not leak \\&');
-  assert.ok(out.typstSource.includes('stroke: (dash: "dashed"'));
-  assert.ok(out.typstSource.includes('grid.vline'));
-  assert.equal(out.assets.length, 2);
+  assert.equal(pages.length, 2);
+  assert.equal(pages[0].hasPageBorder, false);
+  assert.equal(pages[1].hasPageBorder, true);
+  assert.ok(pages[0].blocks.some((b) => b.type === 'columns' && b.rule === true));
+  assert.ok(pages[1].blocks.some((b) => b.type === 'headerBlock' && b.leftBox === 'dashed'));
+
+  const tex = exportToLatex(combined, DEFAULT_STYLE_PROFILE, 'Exams', false);
+  assert.ok(tex.includes('\\begin{vmatrix} 2 & -1 \\\\ 3 & 4 \\end{vmatrix}'));
+  assert.ok(tex.includes('Magnétostatique \\& Électrostatique'));
+  assert.ok(tex.includes('\\newpage'));
 });
 
 test('choiceGrid without \\square keeps checkbox false and dense photo page stays 1 A4 page', () => {
@@ -576,13 +562,6 @@ test('structuredLayoutToSource strips XML control chars and maps alias block/fie
 
 test('prevents dropped question text, pairs unreferenced figures with exercises, keeps inline slash, and parses 1°)', async () => {
   const { structuredLayoutToSource, countEmptyQuestionBlocks } = await import('./structuredLayout');
-  const { generateTypstDocument, latexMathToTypst } = await import('./typstGenerator');
-  const tinyPng =
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-
-  // Inline slash in \Phi(\vec{E}/S) must stay "\/" in Typst so it never turns into a tall fraction
-  const fluxTypst = latexMathToTypst('\\Phi(\\vec{E}/S) = a^4');
-  assert.ok(fluxTypst.includes('\\/'), `Expected inline slash \\/ in ${fluxTypst}`);
 
   // Empty question detection
   const badStats = countEmptyQuestionBlocks({
@@ -628,6 +607,7 @@ test('prevents dropped question text, pairs unreferenced figures with exercises,
           label: 'Exercice 2 : (7 points)',
           content: [
             { type: 'question', prefix: '1)', statement: 'Enoncer le théorème de Gauss.' } as never,
+            { type: 'displayMath', latex: '\\Phi(\\vec{E}/S) = a^4' },
           ],
         } as never,
       ],
@@ -645,6 +625,7 @@ test('prevents dropped question text, pairs unreferenced figures with exercises,
   assert.ok(src.includes('1°) Montrer que le champ s’écrit :'));
   assert.ok(src.includes('2°) En déduire le champ créé par un fil infini.'));
   assert.ok(src.includes('1) Enoncer le théorème de Gauss.'));
+  assert.ok(src.includes('\\Phi(\\vec{E}/S) = a^4'), 'Inline slash must remain untouched in LaTeX');
 
   const fig1Idx = src.indexOf('p1_fig_1');
   const ex1Idx = src.indexOf('Exercice 1');
@@ -657,11 +638,7 @@ test('prevents dropped question text, pairs unreferenced figures with exercises,
   const q1 = parsed.find((b) => b.type === 'question' && b.rawPrefix === '1°)');
   assert.ok(q1, '1°) must parse as a question block');
 
-  const typstOut = generateTypstDocument({
-    source: src,
-    style: DEFAULT_STYLE_PROFILE,
-    assets: { p1_fig_1: tinyPng, p1_fig_2: tinyPng },
-    autoFitOnePage: true,
-  });
-  assert.ok(!typstOut.typstSource.includes('render-at(0.68'), 'Must not double-shrink text from 0.68x baseline');
+  const pages = paginateBlocks(parsed, DEFAULT_STYLE_PROFILE, true);
+  assert.equal(pages.length, 1);
+  assert.ok(pages[0].blocks.some((b) => b.type === 'displayMath' && b.latex === '\\Phi(\\vec{E}/S) = a^4'));
 });
